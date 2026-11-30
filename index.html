@@ -390,7 +390,7 @@ function mapServerSession_(r){
  const reasons=splitList_(r['Pause_Reason(s)']);
  const ps=pauseState_(r['Pause_Time(s)'],r['Resume_Time(s)'],isPaused);
  return {
-  id:r.Session_ID, workerId:st.me.workerId, bedId:r.Bed_ID, block:bedBlock(r.Bed_ID),
+  id:r.Session_ID, workerId:st.me.workerId, bedId:r.Bed_ID, block:bedBlock(r.Bed_ID), bedPrep:r.Bed_Prep||null,
   activityId:r.Activity_ID||a.id||'', activityName:r.Activity_Name||'', qtyBased:!!a.qtyBased, unit:a.unit||'', isFertilizer:r.Is_Fertilizer===true, fert:fertFromRow_(r), grades:String(r.Harvest_Grades||'').split(',').map(x=>x.trim()).filter(Boolean),
   // An EXCEPTION row is still an open session, so it still renders as 'active'
   // rather than disappearing (only ACTIVE/PAUSED/ASSIGNED/EXCEPTION reach here at
@@ -792,6 +792,24 @@ function irrFmtDate_(iso){const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso||''
    Read-only. Everything shown comes from the server's get-irrigation-session-context (the manager calendar's own numbers for the
    bed's CURRENT cohort); nothing is calculated or defaulted here. Shown only once the session is running (active/paused), never on
    the WAITING card. Missing values show a plain fallback, never a guess. */
+/* ACT_031 BD-02 bed set-up. Shown on the WAITING card and while the run is active or paused. The same for every new assignment: it does not
+   depend on any operating mode. Everything shown is the server's (get-my-sessions -> Bed_Prep). A missing value shows a plain fallback. */
+function irrBedPrepHtml_(s){
+ const p=s&&s.bedPrep; if(!isIrrigation_(s)||!p||!(s.status==='assigned'||s.status==='active'||s.status==='paused'))return '';
+ const sel=p.selectedBeds||[], sibs=p.siblingBeds||[];
+ const bedList=(arr)=>arr.length>8?`<details><summary>${arr.length} beds (tap to list)</summary>${esc(arr.join(', '))}</details>`:(arr.length?esc(arr.join(', ')):'none');
+ const selTxt=p.wholeZone?`All ${sel.length} production beds in zone ${esc(p.zoneId)}. ${bedList(sel)}`:bedList(sel);
+ const sibTxt=p.wholeZone?'None. Every production bed in the zone is selected, so open all BD-02 valves in the zone.'
+   :`Close the BD-02 valves of these ${sibs.length} bed${sibs.length===1?'':'s'}: ${bedList(sibs)}`;
+ const rt=p.authorizedMinutes!=null?`${esc(p.authorizedMinutes)} min`:'Not set';
+ const basis=p.authorizationBasis==='SYSTEM_CALCULATED'?' · calculated by VPOS':(p.authorizationBasis==='MANAGER_DURATION'?' · manager duration (no calculated value)':'');
+ return `<div class="rec-card" style="margin-top:8px;"><div class="rec-h">BD-02 bed set-up · zone ${esc(p.zoneId||'—')}${p.valveId?' · valve '+esc(p.valveId):''}</div>
+  <div class="sub"><b>Selected beds:</b> ${selTxt}</div>
+  <div class="sub"><b>Open</b> the BD-02 valves of the selected beds.</div>
+  <div class="sub"><b>Sibling beds:</b> ${sibTxt}</div>
+  <div class="sub"><b>Authorized runtime:</b> ${rt}${basis}</div>
+  ${p.notes?`<div class="sub"><b>Manager notes:</b> ${esc(p.notes)}</div>`:''}</div>`;
+}
 function irrigationPanelHtml_(s){
  if(!isIrrigation_(s)||!(s.status==='active'||s.status==='paused'))return '';
  const e=st.irrCtx[s.id],busy=!!st.irrBusy[s.id];
@@ -1580,6 +1598,7 @@ function renderHome(){
       <div class="timer" id="timer-${s.id}" style="text-align:right;flex:none;">${assigned?'Not started':fmt(elapsed(s))}</div></div>
       ${dsPrepLine_(s)}
       ${fertLine_(s)}
+      ${irrBedPrepHtml_(s)}
       ${irrigationPanelHtml_(s)}${irrWtrPanelHtml_(s)}${irrCheckPanelHtml_(s)}
       ${s.reassignedFromName?`<div class="sub re" style="margin-top:8px;">↩ Reassigned from ${esc(s.reassignedFromName)}${s.managerName?' by '+esc(s.managerName):''}</div>`
         :s.managerName?`<div class="sub by" style="margin-top:8px;">Assigned by ${esc(s.managerName)}</div>`:''}
