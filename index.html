@@ -1049,7 +1049,7 @@ async function irrWtrCloseWater_(id,bedOnly){
  const C=irrWtrChk_(id),mode=W.data.operatingMode;
  const payload={sessionId:id};
  if(bedOnly){payload.bedValveClosed=true;}
- else{payload.bedValveClosed=mode==='MODE_B'?!!C.bed:false;const rs=String(C.reason||'').trim();if(rs)payload.overrunReason=rs;}
+ else{payload.bedValveClosed=mode==='MODE_B'?!!C.bed:false;}
  st.pending[id]='waterClosing';delete st.cardErr[id];st.err=null;render();
  let r=await api('confirm-valve-closed',payload);
  if(handleAuthError(r)){delete st.pending[id];return;}
@@ -1087,7 +1087,7 @@ function irrWtrStartHtml_(s,d,C,busy){
 }
 function irrWtrCloseHtml_(s,d,C,busy){
  const id=esc(s.id),mode=d.operatingMode,w=d.water||{};
- const alert=(w.cutoffAlert&&w.cutoffAlert!=='NONE')?`<label style="margin-top:8px;">Reason for running past the cutoff (only if the valve was closed late)</label><input type="text" maxlength="300" value="${esc(C.reason||'')}" oninput="irrWtrChk_('${id}').reason=this.value">`:'';
+ const alert=(w.cutoffAlert&&w.cutoffAlert!=='NONE')?`<div class="sub" style="margin-top:8px;">Close the valve now and confirm. If it is closed after the cutoff you will be asked for the reason when you finish the activity.</div>`:'';
  const bedChk=mode==='MODE_B'?`<div class="chk"><input type="checkbox" id="wBed-${id}" ${C.bed?'checked':''} onchange="irrWtrSet_('${id}','bed',this.checked)"><label for="wBed-${id}" style="margin:0;color:var(--text);font-size:15px;">Bed ${esc(s.bedId)} valve is physically closed</label></div>`:'';
  const ready=!!C.valve&&!!C.stopped&&(mode!=='MODE_B'||!!C.bed)&&!busy;
  return `<div class="rec-card" style="margin-top:8px;"><div class="rec-h">Close the valve</div>
@@ -1121,8 +1121,12 @@ function irrWtrInspHtml_(s,I,busy){
   <div class="chk"><input type="checkbox" id="wIns-${id}" ${I.done?'checked':''} onchange="irrInspSet_('${id}','done',this.checked)"><label for="wIns-${id}" style="margin:0;color:var(--text);font-size:15px;">I walked the full bed and completed this inspection</label></div>
  </div>`;
 }
+/** True when the valve was closed more than 60 s past the cutoff by the worker (not equipment-verified): a written reason is then required to finish. */
+function irrWtrNeedsReason_(s){const d=st.wtr[s.id]&&st.wtr[s.id].data;if(!d||!d.water)return false;const w=d.water;return w.waterFlowStatus==='CLOSED'&&!!w.physicalClosureConfirmedAt&&!!w.overrunFlag&&w.physicalClosureVerification!=='INDEPENDENTLY_VERIFIED';}
+function irrOvrSync_(){const b=document.getElementById('irrCmpBtn');const s=st.sessions.find(x=>x.id===st.completingId);if(b&&s)b.disabled=!!irrBlockComplete_(s);}
 function irrWtrReady_(s){const d=st.wtr[s.id]&&st.wtr[s.id].data;if(!d||!d.water)return false;const w=d.water,I=irrInsp_(s.id);
  if(w.waterFlowStatus!=='CLOSED'||!w.physicalClosureConfirmedAt)return false;
+ if(irrWtrNeedsReason_(s)&&!String(st.overrunReason||'').trim())return false;
  if(d.operatingMode==='MODE_B'&&!w.bedValveClosedAt)return false;
  if(!I.done||!I.reach||!I.dist)return false;
  if(I.leaks==='YES'&&!String(I.leaksTxt||'').trim())return false;
@@ -1130,6 +1134,7 @@ function irrWtrReady_(s){const d=st.wtr[s.id]&&st.wtr[s.id].data;if(!d||!d.water
  return true;}
 function irrWtrHint_(s){const d=st.wtr[s.id]&&st.wtr[s.id].data;if(!d||!d.water)return 'Loading the water status…';const w=d.water,I=irrInsp_(s.id);
  if(w.waterFlowStatus!=='CLOSED'||!w.physicalClosureConfirmedAt)return 'Confirm the valve is physically off before finishing.';
+ if(irrWtrNeedsReason_(s)&&!String(st.overrunReason||'').trim())return 'Enter why the valve was closed after the cutoff before finishing.';
  if(d.operatingMode==='MODE_B'&&!w.bedValveClosedAt)return 'Confirm the bed valve is physically closed before finishing.';
  if(!I.done||!I.reach||!I.dist)return 'Complete the full-bed inspection before finishing.';
  if(I.leaks==='YES'&&!String(I.leaksTxt||'').trim())return 'Describe the leak before finishing.';
@@ -1173,12 +1178,13 @@ function irrWtrPanelHtml_(s){
  if(flowing){
   html+=`<div class="irr-r"><b>Water started:</b> ${esc(irrWtrClock_(w.waterFlowStartedAt))}</div>`;
   html+=`<div class="irr-r"><b>Water flow timer:</b> <span id="wflow-${esc(s.id)}">${esc(t.flow)}</span> <span class="irr-cap">runs independently of breaks</span></div>`;
-  html+=`<div class="irr-r"><b>Authorized cutoff:</b> ${esc(irrWtrClock_(w.authorizedCutoffAt))} · <span id="wcut-${esc(s.id)}">${esc(t.cut)}</span></div>`;
+  html+=`<div class="irr-r"><b>Authorized cutoff:</b> ${esc(irrWtrClock_(w.authorizedCutoffAt))} · <span id="wcut-${esc(s.id)}">${esc(t.cut)}</span> <span class="irr-cap">alert only: water does not shut off by itself, you close the valve</span></div>`;
  }
  if(closed){
   html+=`<div class="irr-r"><b>Physical closure:</b> ${esc(irrWtrClock_(w.physicalClosureConfirmedAt))} (${esc(irrWtrVerify_(w))})</div>`;
   html+=`<div class="irr-r"><b>Hydraulic runtime:</b> ${w.hydraulicRuntimeMinutes!=null?esc(w.hydraulicRuntimeMinutes)+' min':'Not recorded'} <span class="irr-cap">from the water timer, not labor time</span></div>`;
-  if(w.overrunFlag)html+=`<div class="irr-r"><b>Past cutoff:</b> ${esc(Math.round(Number(w.overrunSeconds)||0))} s (reason recorded)</div>`;
+  if(w.overrunFlag){html+=`<div class="irr-r"><b>Past cutoff:</b> ${esc(Math.round(Number(w.overrunSeconds)||0))} s</div>`;
+   if(irrWtrNeedsReason_(s))html+=`<div class="irr-al amber" style="margin-top:6px;"><span class="ic">⚠️</span><div>The valve was closed after the cutoff. Enter why before you finish.</div></div><label>Why did water run past the cutoff? (required)</label><input type="text" maxlength="300" value="${esc(st.overrunReason||'')}" oninput="st.overrunReason=this.value;irrOvrSync_()" onchange="st.overrunReason=this.value;render()">`;}
  }
  if(s.status==='paused'&&flowing)html+=`<div class="irr-al amber" style="margin-top:6px;"><span class="ic">⚠️</span><div>Water is still flowing during your break. Your break does not stop the water clock. If you must leave the bed, close the valve first.</div></div>`;
  if(flowing&&w.cutoffAlert&&w.cutoffAlert!=='NONE')html+=`<div class="banner" style="margin-top:8px;">Authorized irrigation time has ended. Return to the valve and physically close it, then confirm below. Keep this activity open until you finish. Pausing or resuming does not add water time.</div>`;
@@ -1208,7 +1214,7 @@ async function confirmComplete(id){
  if(kind==='SCOUT'&&!st.sc.noIssues&&!String(st.sc.symptom||'').trim()){st.cardErr[id]='Describe what you saw, or tick "No issues found on this walk".';render();return;}
  if(kind==='CONTROL'&&(!String(st.app.product||'').trim()||!String(st.app.qty||'').trim())){st.cardErr[id]='Enter the product and the quantity applied before finishing.';render();return;}
  st.pending[id]='completing';delete st.cardErr[id];st.err=null;st.lastChange=Date.now();render();
- let r=await api('end-activity',{sessionId:id,valveClosed:isIrrigation_(s)?!!st.valveOk:undefined,overrunReason:(isIrrigation_(s)&&irrOverrun_(s))?String(st.overrunReason||'').trim():undefined,scoutFinding:kind==='SCOUT'?{domain:st.sc.domain,severity:st.sc.severity,symptom:st.sc.symptom,requiresAction:!!st.sc.requiresAction,noIssues:!!st.sc.noIssues,photo:st.sc.photo?st.sc.photo.dataUrl:undefined}:undefined,applicationProduct:kind==='CONTROL'?String(st.app.product||'').trim():undefined,applicationQuantity:kind==='CONTROL'?String(st.app.qty||'').trim():undefined,quantity:st.qty,unit:st.unit,notes:irrNotesPayload_(s,st.notes),isFinalHarvest:!!st.isFinal,grade:st.grade||'',coldChainCompliant:s.activityId==='ACT_018'?(st.coldChain==='yes'?true:st.coldChain==='no'?false:undefined):undefined,scannedBed:s.activityId==='ACT_018'?((st.bedScan?st.bedScan.raw:(st.bedScanRaw||'').trim())||undefined):undefined,intakeLotId:s.activityId==='ACT_018'?((st.intakeIn||'').trim()||undefined):undefined});
+ let r=await api('end-activity',{sessionId:id,valveClosed:isIrrigation_(s)?!!st.valveOk:undefined,overrunReason:(isIrrigation_(s)&&(irrOverrun_(s)||irrWtrNeedsReason_(s)))?String(st.overrunReason||'').trim():undefined,scoutFinding:kind==='SCOUT'?{domain:st.sc.domain,severity:st.sc.severity,symptom:st.sc.symptom,requiresAction:!!st.sc.requiresAction,noIssues:!!st.sc.noIssues,photo:st.sc.photo?st.sc.photo.dataUrl:undefined}:undefined,applicationProduct:kind==='CONTROL'?String(st.app.product||'').trim():undefined,applicationQuantity:kind==='CONTROL'?String(st.app.qty||'').trim():undefined,quantity:st.qty,unit:st.unit,notes:irrNotesPayload_(s,st.notes),isFinalHarvest:!!st.isFinal,grade:st.grade||'',coldChainCompliant:s.activityId==='ACT_018'?(st.coldChain==='yes'?true:st.coldChain==='no'?false:undefined):undefined,scannedBed:s.activityId==='ACT_018'?((st.bedScan?st.bedScan.raw:(st.bedScanRaw||'').trim())||undefined):undefined,intakeLotId:s.activityId==='ACT_018'?((st.intakeIn||'').trim()||undefined):undefined});
  if(handleAuthError(r)){delete st.pending[id];return;}
  // A lost reply, or "not active" because the first tap already closed it: ask the server before calling it a failure.
  if(isTransient_(r)||(!r.ok&&r.code==='SESSION_NOT_ACTIVE')){if(await sessionIsClosed_(id))r={ok:true};}
@@ -1622,7 +1628,7 @@ function renderHome(){
       ${isIrrigation_(s)?'</div>':''}
       <div class="row">
         <button class="btn secondary" onclick="st.completingId=null;render()">Cancel</button>
-        <button class="btn ${isIrrigation_(s)?'conf':'warn'}" ${irrBlockComplete_(s)?'disabled':''} onclick="confirmComplete('${s.id}')">${isIrrigation_(s)?'Confirm complete':'Confirm Complete'}</button>
+        <button id="irrCmpBtn" class="btn ${isIrrigation_(s)?'conf':'warn'}" ${irrBlockComplete_(s)?'disabled':''} onclick="confirmComplete('${s.id}')">${isIrrigation_(s)?'Confirm complete':'Confirm Complete'}</button>
       </div>
       ${irrBlockComplete_(s)?`<div class="dis-hint">${irrWtrAuth_(s)?irrWtrHint_(s):((irrValveNeeded_(s)&&!st.valveOk)?'Tick the valve box to finish.':'Enter the overrun reason to finish.')}</div>`:''}`:pausing?`
       <label style="margin-top:8px;">Pause type</label>
