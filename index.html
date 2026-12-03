@@ -831,6 +831,9 @@ function irrBedPrepHtml_(s){
  const kv=(k,v)=>`<div><div class="k">${k}</div><div class="v">${v}</div></div>`;
  const start=p.scheduledStart&&!isNaN(Date.parse(p.scheduledStart))?new Date(p.scheduledStart).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'}):'';
  const needPrep=s.status==='assigned'&&!p.confirmed, P=irrPrep_(s.id), id=esc(s.id);
+ /* Non-blocking: shown only before the run starts, and only when the server says the pump / pipe values are not engineer-approved. Start stays enabled; the server
+    refuses the start itself (HYDRAULIC_NOT_APPROVED), so this notice never decides anything. A missing field (older server) shows nothing. */
+ const hydNote=(s.status==='assigned'&&p.hydraulicApproved===false)?`<div class="irr-al amber" style="margin-top:8px;"><span class="ic">\u26a0\ufe0f</span><div><b>Engineer approval pending.</b> The pump and pipe settings are not approved yet, so the server may not let this run start. You can still try Start. If it is refused, tell your manager.</div></div>`:'';
  const prep=needPrep?`<div class="rec-h" style="margin-top:8px;">Before you start</div>
   <div class="chk"><input type="checkbox" id="pOpen-${id}" ${P.open?'checked':''} onchange="irrPrepSet_('${id}','open',this.checked)"><label for="pOpen-${id}" style="margin:0;color:var(--text);font-size:15px;">I opened the valves of the open beds listed above</label></div>
   ${sibs.length?`<div class="chk"><input type="checkbox" id="pSib-${id}" ${P.sib?'checked':''} onchange="irrPrepSet_('${id}','sib',this.checked)"><label for="pSib-${id}" style="margin:0;color:var(--text);font-size:15px;">I checked the other beds' valves are closed</label></div>`:''}
@@ -844,6 +847,7 @@ function irrBedPrepHtml_(s){
   <div class="irr-r"><b>Verify closed (${sibs.length}):</b> ${sibs.length?list(sibs):'none, the whole zone is open'}</div>
   ${fl?`<div class="irr-r"><b>Tail-end flush (${esc(fl)}):</b> verify the flush valve is closed before the water starts.</div>`:''}
   ${p.notes?`<div class="irr-r"><b>Manager notes:</b> ${esc(p.notes)}</div>`:''}
+  ${hydNote}
   ${prep}
   <div class="sub" style="margin-top:6px;">Work at the valve box and the valves listed. For routine watering do not walk the beds or open individual takeoffs. If you see a leak, a blockage or a broken part, report it to your manager (a zone check, ACT_013, or the maintenance log handles repairs).</div></div>`;
 }
