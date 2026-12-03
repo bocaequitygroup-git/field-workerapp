@@ -418,7 +418,7 @@ let syncSeq=0;
 let st={screen:'login',me:null,token:null,workerIdInput:'',pinInput:'',err:null,busy:false,connected:false,
  sessions:[],scanQuery:'',selBed:null,selAct:null,showAllActs:false,showHistory:false,logRange:'7d',logAct:'',logBlock:'',logQuery:'',completingId:null,qty:'',unit:'',notes:'',isFinal:false,lotSticker:null,bedScan:null,bedScanRaw:'',intakeIn:'',scanBusy:false,
  pausingId:null,pauseReason:'',pauseCustom:'',startingId:null,pending:{},cardErr:{},lastChange:0,holds:{},flash:{},presence:null,startScan:null,presScan:{raw:'',busy:false,msg:''},bedLive:{},beds:null,bedFilter:'',bedHist:{}};
-st.irrCtx={};st.irrBusy={};st.izt={};st.wtr={};st.wtrChk={};st.insp={};   // ACT_031: irrigation context per started session (see loadIrrCtx_)
+st.irrCtx={};st.irrBusy={};st.izt={};st.wtr={};st.wtrChk={};st.insp={};st.prep={};   // ACT_031: irrigation context per started session (see loadIrrCtx_)
 const HOLD_MS=60000;   // how long a just-confirmed Start is trusted over a server answer that has not caught up
 
 const PAUSE_TYPES=['Break','Lunch','End of Day','Others'];
@@ -631,7 +631,21 @@ function selectAct(id){st.selAct=actById(id);render();}
    Each session has its own pending state, so one card's action never disables or resets another. If the reply is lost
    (slow Apps Script, dropped signal) the app asks the server what happened before showing a failure, so a tap that
    actually worked is never reported as failed and never has to be repeated. */
-function friendlyErr_(r,fallback){ return isTransient_(r)?'The server is slow or busy right now, nothing was lost. Wait a moment and tap again.':(r&&r.code==='QUANTITY_REQUIRED'?'Enter the gallons applied before finishing.':(r.error||fallback)); }
+const ERR_TXT_={
+ HYDRAULIC_NOT_APPROVED:"Water can't be started yet. The pump and pipe settings have not been approved by the engineer. Nothing was started. Tell your manager.",
+ BED_PREP_NOT_CONFIRMED:"Confirm the valve set-up (selected beds open, other beds closed) before you start.",
+ BED_PREP_SELECTED_NOT_OPEN:"Confirm the valves of the selected beds are open before you start.",
+ BED_PREP_SIBLINGS_NOT_CLOSED:"Confirm the valves of the other beds in the zone are closed before you start.",
+ IRRIGATION_ZONE_BUSY:"Another irrigation run is using this zone right now. Wait until it is finished, or ask your manager. Nothing was started.",
+ IRRIGATION_ZONE_UNKNOWN:"The zone for this bed could not be found, so nothing was started. Tell your manager.",
+ IRRIGATION_AUTHORIZATION_REQUIRED:"This task has no approved run time. Ask your manager to assign it again.",
+ AUTHORIZATION_MISSING:"This task has no approved run time, so the water timer cannot start. Ask your manager to assign it again.",
+ OVERRUN_REASON_REQUIRED:"The water ran past the cutoff. Enter why in the box on this screen, then finish.",
+ INSPECTION_REQUIRED:"Complete the post-irrigation check before finishing.",
+ PHYSICAL_CLOSURE_NOT_CONFIRMED:"The water is still running. Close the valve and tap Confirm valve physically off first.",
+ WATER_NOT_STARTED:"Water was never started for this run. Start the water timer first, or tap Stop to end the task without water."
+};
+function friendlyErr_(r,fallback){ return isTransient_(r)?'The server is slow or busy right now, nothing was lost. Wait a moment and tap again.':(r&&r.code==='QUANTITY_REQUIRED'?'Enter the gallons applied before finishing.':((r&&ERR_TXT_[r.code])||(r&&r.error)||fallback)); }
 function isTransient_(r){return !!r&&!r.ok&&(r.code==='NETWORK_ERROR'||r.code==='SERVER_ERROR');}
 const LIVE_STATUS_=/^(ACTIVE|PAUSED|EXCEPTION)$/;
 async function mySessionRows_(){const r=await api('get-my-sessions',{});return(r&&r.ok&&Array.isArray(r.data))?r.data:null;}
@@ -691,8 +705,14 @@ async function quickStart(id){
  *  and real Start_Time. */
 async function confirmStartAssigned(id,bedId,activityName,scannedBed){
  if(st.pending[id])return;
+ const cs=st.sessions.find(x=>x.id===id); let bedPrep;
+ if(cs&&isIrrigation_(cs)&&cs.bedPrep&&!cs.bedPrep.confirmed){   // BD-02 set-up is attested BEFORE Start Activity (server: BED_PREP_NOT_CONFIRMED otherwise)
+  const P=irrPrep_(id),sibs=cs.bedPrep.siblingBeds||[];
+  if(!P.open||(sibs.length&&!P.sib)){st.startScan=null;st.cardErr[id]='Tick the valve set-up '+(sibs.length?'boxes':'box')+' on the zone card before you start.';render();return;}
+  bedPrep={selectedBedsOpen:true,siblingBedsClosed:sibs.length?true:undefined};
+ }
  st.pending[id]='starting';delete st.cardErr[id];st.err=null;st.lastChange=Date.now();render();   // only THIS card shows "Starting..."
- let r=await api('start-activity',{bedId,activityName,scannedBed:scannedBed||undefined});
+ let r=await api('start-activity',{bedId,activityName,scannedBed:scannedBed||undefined,bedPrep:bedPrep});
  if(handleAuthError(r)){delete st.pending[id];return;}
  if(isTransient_(r)){   // the reply was lost, but the server may have started it: look a few times (slow Apps Script) before reporting a failure
   for(const wait of [0,2500,6000]){
@@ -794,21 +814,38 @@ function irrFmtDate_(iso){const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso||''
    the WAITING card. Missing values show a plain fallback, never a guess. */
 /* ACT_031 BD-02 bed set-up. Shown on the WAITING card and while the run is active or paused. The same for every new assignment: it does not
    depend on any operating mode. Everything shown is the server's (get-my-sessions -> Bed_Prep). A missing value shows a plain fallback. */
+const IRR_ZONE_COLORS_={'IRR-Z01':['Safety red','#C62828'],'IRR-Z02':['Bright orange','#EF6C00'],'IRR-Z03':['Yellow','#F9A825'],'IRR-Z04':['Green','#2E7D32'],'IRR-Z05':['Blue','#1565C0'],'IRR-Z06':['Purple','#6A1B9A']};   // display colour code per zone (app convention, not stored in the workbook)
+function irrPrep_(id){st.prep=st.prep||{};return st.prep[id]||(st.prep[id]={open:false,sib:false});}
+function irrPrepSet_(id,k,v){irrPrep_(id)[k]=!!v;delete st.cardErr[id];render();}
+/* ACT_031 zone card. Shown on the WAITING card and while the run is active or paused. One layout for every assignment, no operating mode.
+   Everything shown is the server's (get-my-sessions -> Bed_Prep); a missing value shows a plain fallback. This is perimeter zone work: the valve box and the
+   bed-end valves listed. Routine watering never asks for bed-walking or individual takeoff valves (those belong to planting and harvest tasks). */
 function irrBedPrepHtml_(s){
  const p=s&&s.bedPrep; if(!isIrrigation_(s)||!p||!(s.status==='assigned'||s.status==='active'||s.status==='paused'))return '';
- const sel=p.selectedBeds||[], sibs=p.siblingBeds||[];
- const bedList=(arr)=>arr.length>8?`<details><summary>${arr.length} beds (tap to list)</summary>${esc(arr.join(', '))}</details>`:(arr.length?esc(arr.join(', ')):'none');
- const selTxt=p.wholeZone?`All ${sel.length} production beds in zone ${esc(p.zoneId)}. ${bedList(sel)}`:bedList(sel);
- const sibTxt=p.wholeZone?'None. Every production bed in the zone is selected, so open all BD-02 valves in the zone.'
-   :`Close the BD-02 valves of these ${sibs.length} bed${sibs.length===1?'':'s'}: ${bedList(sibs)}`;
- const rt=p.authorizedMinutes!=null?`${esc(p.authorizedMinutes)} min`:'Not set';
- const basis=p.authorizationBasis==='SYSTEM_CALCULATED'?' · calculated by VPOS':(p.authorizationBasis==='MANAGER_DURATION'?' · manager duration (no calculated value)':'');
- return `<div class="rec-card" style="margin-top:8px;"><div class="rec-h">BD-02 bed set-up · zone ${esc(p.zoneId||'—')}${p.valveId?' · valve '+esc(p.valveId):''}</div>
-  <div class="sub"><b>Selected beds:</b> ${selTxt}</div>
-  <div class="sub"><b>Open</b> the BD-02 valves of the selected beds.</div>
-  <div class="sub"><b>Sibling beds:</b> ${sibTxt}</div>
-  <div class="sub"><b>Authorized runtime:</b> ${rt}${basis}</div>
-  ${p.notes?`<div class="sub"><b>Manager notes:</b> ${esc(p.notes)}</div>`:''}</div>`;
+ const sel=p.selectedBeds||[], sibs=p.siblingBeds||[], fl=String(p.flushBed||'').toUpperCase(), na=t=>`<span style="opacity:.7;">${t}</span>`;
+ const tag=b=>esc(b)+(fl&&String(b).toUpperCase()===fl?' <b>[FLUSH]</b>':'');
+ const list=arr=>arr.length>8?`<details><summary>${arr.length} beds (tap to list)</summary>${arr.map(tag).join(', ')}</details>`:(arr.length?arr.map(tag).join(', '):'none');
+ const zc=IRR_ZONE_COLORS_[p.zoneId]||['', '#6B6B5E'];
+ const rt=p.authorizedMinutes!=null?`${esc(p.authorizedMinutes)} min`:na('Not set');
+ const gal=p.plannedGallons!=null?`${esc(p.plannedGallons)} gal <span class="irr-cap">planned, not measured</span>`:na('Not calculated');
+ const kv=(k,v)=>`<div><div class="k">${k}</div><div class="v">${v}</div></div>`;
+ const start=p.scheduledStart&&!isNaN(Date.parse(p.scheduledStart))?new Date(p.scheduledStart).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'}):'';
+ const needPrep=s.status==='assigned'&&!p.confirmed, P=irrPrep_(s.id), id=esc(s.id);
+ const prep=needPrep?`<div class="rec-h" style="margin-top:8px;">Before you start</div>
+  <div class="chk"><input type="checkbox" id="pOpen-${id}" ${P.open?'checked':''} onchange="irrPrepSet_('${id}','open',this.checked)"><label for="pOpen-${id}" style="margin:0;color:var(--text);font-size:15px;">I opened the valves of the open beds listed above</label></div>
+  ${sibs.length?`<div class="chk"><input type="checkbox" id="pSib-${id}" ${P.sib?'checked':''} onchange="irrPrepSet_('${id}','sib',this.checked)"><label for="pSib-${id}" style="margin:0;color:var(--text);font-size:15px;">I checked the other beds' valves are closed</label></div>`:''}
+  <div class="sub" style="margin-top:4px;">This is your own confirmation. It is recorded with your name.</div>`
+  :(p.confirmed?`<div class="sub" style="margin-top:6px;">\u2705 Valve set-up confirmed${p.confirmedBy?' by '+esc(p.confirmedBy):''}.</div>`:'');
+ return `<div class="rec-card" style="margin-top:8px;border-left:8px solid ${zc[1]};"><div class="rec-h"><span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:${zc[1]};margin-right:6px;vertical-align:-1px;"></span>${esc(p.zoneId||'Zone not set')}${zc[0]?' \u00b7 '+esc(zc[0]):''}</div>
+  <div class="irr-stats">${kv('Valve box',p.valveBox?esc(p.valveBox):na('Not set'))}${kv('Beds',p.bedSpan?esc(p.bedSpan):na('Not set'))}${kv('Pressure',p.targetPsi!=null?esc(p.targetPsi)+' PSI':na('Not set'))}${kv('Run time',rt)}</div>
+  <div class="irr-r" style="margin-top:6px;"><b>Water target:</b> ${gal}</div>
+  ${start?`<div class="irr-r"><b>Scheduled start:</b> ${esc(start)}</div>`:''}
+  <div class="irr-r" style="margin-top:6px;"><b>Open beds (${sel.length}):</b> ${p.wholeZone?'every production bed in the zone. ':''}${list(sel)}</div>
+  <div class="irr-r"><b>Verify closed (${sibs.length}):</b> ${sibs.length?list(sibs):'none, the whole zone is open'}</div>
+  ${fl?`<div class="irr-r"><b>Tail-end flush (${esc(fl)}):</b> verify the flush valve is closed before the water starts.</div>`:''}
+  ${p.notes?`<div class="irr-r"><b>Manager notes:</b> ${esc(p.notes)}</div>`:''}
+  ${prep}
+  <div class="sub" style="margin-top:6px;">Work at the valve box and the valves listed. For routine watering do not walk the beds or open individual takeoffs. If you see a leak, a blockage or a broken part, report it to your manager (a zone check, ACT_013, or the maintenance log handles repairs).</div></div>`;
 }
 function irrigationPanelHtml_(s){
  if(!isIrrigation_(s)||!(s.status==='active'||s.status==='paused'))return '';
@@ -994,10 +1031,15 @@ function irrWtrTimers_(w){const now=Date.now();const fl=!!(w&&w.waterFlowStatus=
    if(w.authorizedCutoffAt){const rem=Date.parse(w.authorizedCutoffAt)-now;cut=rem>=0?'Cutoff in '+fmt(rem):'Cutoff passed '+fmt(-rem)+' ago';}}
  return {flow:flow,cut:cut};}
 function irrWtrLabel_(d){const w=d.water||{};
- if(w.waterFlowStatus==='CLOSED'&&w.physicalClosureConfirmedAt)return (d.operatingMode==='MODE_B'&&!w.bedValveClosedAt)?'Zone off · bed valve still to confirm':'Closure confirmed';
- if(w.waterFlowStatus==='FLOWING')return (w.cutoffAlert&&w.cutoffAlert!=='NONE')?'Cutoff due · awaiting physical closure':'Flowing';
+ if(w.waterFlowStatus==='CLOSED'&&w.physicalClosureConfirmedAt)return 'Valve closed and confirmed';
+ if(w.waterFlowStatus==='FLOWING')return (w.cutoffAlert&&w.cutoffAlert!=='NONE')?'Cutoff due \u00b7 awaiting physical closure':'Flowing';
  return 'Not started';}
 function irrWtrVerify_(w){return w.physicalClosureVerification==='INDEPENDENTLY_VERIFIED'?'verified by equipment':'recorded by you, not sensor-verified';}
+/* Plain statements shown at the top of the water panel: two separate clocks, and the countdown / cutoff are alerts only. */
+function irrWtrClocksNote_(){
+ return `<div class="irr-al amber" style="margin-top:6px;"><span class="ic">\u26a0\ufe0f</span><div><b>The countdown and the cutoff alert are alerts only.</b> They do not shut the water off. You must walk to the valve and close it yourself.</div></div>
+ <div class="irr-al info" style="margin-top:6px;"><span class="ic">\u2139\ufe0f</span><div><b>Two separate clocks.</b> Work timer: Start, Pause, Resume, Complete. Water timer: starts when you tap Start water and ends when you confirm the valve off. Pausing your work never pauses the water.</div></div>`;
+}
 /** Display ticker, called once a second. Updates text only; asks the server for fresh state at the cutoff and about every minute while flowing. */
 function irrWtrTick_(s){const W=st.wtr&&st.wtr[s.id];if(!W||!W.data||!irrWtrAuth_(s))return;const w=W.data.water||{};
  const t=irrWtrTimers_(w);
@@ -1022,17 +1064,11 @@ async function irrWtrRefresh_(id,force){
  W.at=Date.now();
  if(st.screen==='home'&&!st.completingId&&!st.pausingId&&(force||irrWtrSig_(W.data,W.err)!==before))render();
 }
-/** Start Activity is separate. This is the valve-opening action only: start-water-flow with the server's own attestation for MODE_B. */
+/** Start Activity is separate. This is the valve-opening action only: start-water-flow (mode-independent; the BD-02 set-up was attested before Start Activity). */
 async function irrWtrStartWater_(id){
  const s=st.sessions.find(x=>x.id===id),W=st.wtr[id];
  if(!s||!W||!W.data||st.pending[id])return;
- const d=W.data,C=irrWtrChk_(id);
  const payload={sessionId:id};
- if(d.operatingMode==='MODE_B'){
-  const sb=d.siblingBeds;
-  if(!sb||!sb.ok)return;
-  payload.modeBAttestation={targetBedOpen:!!C.open,attestedClosedBeds:sb.expectedSiblingBeds.filter(b=>C.sib[b]),cappedTakeoffsVerified:!!C.caps,flushClosed:!!C.flush};
- }
  st.pending[id]='waterStarting';delete st.cardErr[id];st.err=null;render();
  let r=await api('start-water-flow',payload);
  if(handleAuthError(r)){delete st.pending[id];return;}
@@ -1042,83 +1078,55 @@ async function irrWtrStartWater_(id){
  st.flash[id]='water';setTimeout(()=>{delete st.flash[id];if(st.screen==='home')render();},2500);
  await irrWtrRefresh_(id,true);
 }
-/** Physical closure (or the separate bed-valve confirmation in MODE_B). The server decides what is accepted. */
-async function irrWtrCloseWater_(id,bedOnly){
+/** Physical closure. The server decides what is accepted. */
+async function irrWtrCloseWater_(id){
  const s=st.sessions.find(x=>x.id===id),W=st.wtr[id];
  if(!s||!W||!W.data||st.pending[id])return;
- const C=irrWtrChk_(id),mode=W.data.operatingMode;
- const payload={sessionId:id};
- if(bedOnly){payload.bedValveClosed=true;}
- else{payload.bedValveClosed=mode==='MODE_B'?!!C.bed:false;}
+ const C=irrWtrChk_(id);
  st.pending[id]='waterClosing';delete st.cardErr[id];st.err=null;render();
- let r=await api('confirm-valve-closed',payload);
+ let r=await api('confirm-valve-closed',{sessionId:id});   // closure only: no reason is asked here. A late closure is recorded and the zone is released; the reason is asked when you finish.
  if(handleAuthError(r)){delete st.pending[id];return;}
- if(isTransient_(r)){const cs=await api('get-irrigation-water-state',{sessionId:id});if(cs&&cs.ok&&cs.data&&cs.data.water&&(cs.data.water.physicalClosureConfirmedAt||(bedOnly&&cs.data.water.bedValveClosedAt)))r={ok:true};}
+ if(isTransient_(r)){const cs=await api('get-irrigation-water-state',{sessionId:id});if(cs&&cs.ok&&cs.data&&cs.data.water&&cs.data.water.physicalClosureConfirmedAt)r={ok:true};}
  delete st.pending[id];
  if(!r.ok){st.cardErr[id]=friendlyErr_(r,'Could not confirm the valve ('+(r.code||'error')+').');render();return;}
- C.valve=false;C.stopped=false;C.bed=false;
+ C.valve=false;C.stopped=false;
  await irrWtrRefresh_(id,true);
 }
 function irrWtrStartHtml_(s,d,C,busy){
- const id=esc(s.id),mode=d.operatingMode,paused=s.status==='paused';
- if(mode!=='MODE_A'&&mode!=='MODE_B')return `<div class="sub" style="margin-top:8px;">No operating mode is set for this run. Ask your manager before starting water.</div>`;
+ const id=esc(s.id),paused=s.status==='paused';
+ const lbl=(d.targetValve&&d.targetValve.label)||(s.bedPrep&&s.bedPrep.valveId)||'the zone valve';
  const pauseNote=paused?`<div class="sub" style="margin-top:8px;">Resume the activity first. Water can only be started during active work.</div>`:'';
- if(mode==='MODE_A'){
-  const ok=!!C.open&&!paused&&!busy;
-  return `<div class="sub" style="margin-top:8px;">Go to ${esc((d.targetValve&&d.targetValve.label)||'the zone valve')}. Open it, then tap Start water. The water clock starts when you tap, not when you started the activity.</div>
+ const ok=!!C.open&&!paused&&!busy;
+ return `<div class="sub" style="margin-top:8px;">Go to ${esc(lbl)}. Open it, then tap Start water. The water timer starts when you tap, not when you started the activity.</div>
   <div class="chk"><input type="checkbox" id="wOpen-${id}" ${C.open?'checked':''} onchange="irrWtrSet_('${id}','open',this.checked)"><label for="wOpen-${id}" style="margin:0;color:var(--text);font-size:15px;">I have opened the zone valve</label></div>
   ${pauseNote}
-  <button class="btn conf" style="margin-top:10px;" ${ok?'':'disabled'} onclick="irrWtrStartWater_('${id}')">${busy?'Starting water…':'Start water'}</button>`;
- }
- const sb=d.siblingBeds;
- if(!sb)return `<div class="banner">The sibling bed list was not returned. Reload the water status.</div>`;
- if(!sb.ok)return `<div class="banner">${esc(sb.message||'The sibling beds cannot be listed.')}</div>`;
- const sibs=(sb.expectedSiblingBeds||[]);
- const sibHtml=sibs.map(b=>`<div class="chk"><input type="checkbox" id="wSib-${id}-${esc(b)}" ${C.sib[b]?'checked':''} onchange="irrWtrSet_('${id}','',this.checked,'${esc(b)}')"><label for="wSib-${id}-${esc(b)}" style="margin:0;color:var(--text);font-size:15px;">Bed ${esc(b)} valve is closed</label></div>`).join('');
- const allSibs=sibs.every(b=>!!C.sib[b]);
- const ok=!!C.open&&!!C.caps&&!!C.flush&&allSibs&&!paused&&!busy;
- return `<div class="sub" style="margin-top:8px;">Individual-bed run. Before starting water, confirm each valve below is physically closed, and open only this bed's valve.</div>
-  <div class="chk"><input type="checkbox" id="wOpen-${id}" ${C.open?'checked':''} onchange="irrWtrSet_('${id}','open',this.checked)"><label for="wOpen-${id}" style="margin:0;color:var(--text);font-size:15px;">I have opened this bed's valve (${esc(s.bedId)})</label></div>
-  <div class="sub" style="margin-top:6px;"><b>Keep closed:</b></div>${sibHtml||'<div class="sub">No other beds in this zone.</div>'}
-  <div class="chk"><input type="checkbox" id="wCap-${id}" ${C.caps?'checked':''} onchange="irrWtrSet_('${id}','caps',this.checked)"><label for="wCap-${id}" style="margin:0;color:var(--text);font-size:15px;">Unallocated capped takeoffs are verified closed</label></div>
-  <div class="chk"><input type="checkbox" id="wFl-${id}" ${C.flush?'checked':''} onchange="irrWtrSet_('${id}','flush',this.checked)"><label for="wFl-${id}" style="margin:0;color:var(--text);font-size:15px;">Tail-end flush valve${sb.flushBed?' ('+esc(sb.flushBed)+')':''} is closed</label></div>
-  ${pauseNote}
-  <button class="btn conf" style="margin-top:10px;" ${ok?'':'disabled'} onclick="irrWtrStartWater_('${id}')">${busy?'Starting water…':'Start water'}</button>`;
+  <button class="btn conf" style="margin-top:10px;" ${ok?'':'disabled'} onclick="irrWtrStartWater_('${id}')">${busy?'Starting water\u2026':'Start water'}</button>`;
 }
 function irrWtrCloseHtml_(s,d,C,busy){
- const id=esc(s.id),mode=d.operatingMode,w=d.water||{};
- const alert=(w.cutoffAlert&&w.cutoffAlert!=='NONE')?`<div class="sub" style="margin-top:8px;">Close the valve now and confirm. If it is closed after the cutoff you will be asked for the reason when you finish the activity.</div>`:'';
- const bedChk=mode==='MODE_B'?`<div class="chk"><input type="checkbox" id="wBed-${id}" ${C.bed?'checked':''} onchange="irrWtrSet_('${id}','bed',this.checked)"><label for="wBed-${id}" style="margin:0;color:var(--text);font-size:15px;">Bed ${esc(s.bedId)} valve is physically closed</label></div>`:'';
- const ready=!!C.valve&&!!C.stopped&&(mode!=='MODE_B'||!!C.bed)&&!busy;
+ const id=esc(s.id);
+ const alert=(d.water&&d.water.cutoffAlert&&d.water.cutoffAlert!=='NONE')?`<div class="sub" style="margin-top:8px;">Close the valve now and confirm. Confirming only records that the water is off. If it was more than a minute late, you will be asked why on the finish screen.</div>`:'';
+ const ready=!!C.valve&&!!C.stopped&&!busy;
  return `<div class="rec-card" style="margin-top:8px;"><div class="rec-h">Close the valve</div>
-  <div class="sub">Walk to the valve, close it, and check that water has stopped at the bed.</div>
-  <div class="chk"><input type="checkbox" id="wVal-${id}" ${C.valve?'checked':''} onchange="irrWtrSet_('${id}','valve',this.checked)"><label for="wVal-${id}" style="margin:0;color:var(--text);font-size:15px;">I have physically closed the ${mode==='MODE_B'?'zone supply':'zone valve'}</label></div>
-  ${bedChk}
+  <div class="sub">Walk to the valve, close it, and check that the water has stopped.</div>
+  <div class="chk"><input type="checkbox" id="wVal-${id}" ${C.valve?'checked':''} onchange="irrWtrSet_('${id}','valve',this.checked)"><label for="wVal-${id}" style="margin:0;color:var(--text);font-size:15px;">I have physically closed the zone valve</label></div>
   <div class="chk"><input type="checkbox" id="wStp-${id}" ${C.stopped?'checked':''} onchange="irrWtrSet_('${id}','stopped',this.checked)"><label for="wStp-${id}" style="margin:0;color:var(--text);font-size:15px;">I have confirmed water has stopped</label></div>
   ${alert}
-  <button class="btn conf" style="margin-top:10px;" ${ready?'':'disabled'} onclick="irrWtrCloseWater_('${id}',false)">${busy?'Confirming…':'Confirm valve physically off'}</button>
+  <button class="btn conf" style="margin-top:10px;" ${ready?'':'disabled'} onclick="irrWtrCloseWater_('${id}')">${busy?'Confirming\u2026':'Confirm valve physically off'}</button>
  </div>`;
 }
-function irrWtrBedHtml_(s,d,C,busy){
- if(d.operatingMode!=='MODE_B'||(d.water&&d.water.bedValveClosedAt))return '';
- const id=esc(s.id);
- return `<div class="rec-card" style="margin-top:8px;"><div class="rec-h">Bed valve still to confirm</div>
-  <div class="sub">The zone supply is off. The bed valve closure is a separate confirmation.</div>
-  <div class="chk"><input type="checkbox" id="wBed2-${id}" ${C.bed?'checked':''} onchange="irrWtrSet_('${id}','bed',this.checked)"><label for="wBed2-${id}" style="margin:0;color:var(--text);font-size:15px;">Bed ${esc(s.bedId)} valve is physically closed</label></div>
-  <button class="btn conf" style="margin-top:8px;" ${(C.bed&&!busy)?'':'disabled'} onclick="irrWtrCloseWater_('${id}',true)">${busy?'Confirming…':'Confirm bed valve closed'}</button></div>`;
-}
+function irrWtrBedHtml_(s,d,C,busy){return '';}   // retired: one closure confirmation, no separate bed-valve step
 function irrWtrInspHtml_(s,I,busy){
  const id=esc(s.id);
  const sel=(k,opts,v)=>`<select onchange="irrInspSet_('${id}','${k}',this.value)">${opts.map(o=>`<option value="${o[0]}" ${v===o[0]?'selected':''}>${esc(o[1])}</option>`).join('')}</select>`;
  const txt=(k,v,ph)=>`<input type="text" maxlength="300" placeholder="${esc(ph)}" value="${esc(v||'')}" onchange="irrInspText_('${id}','${k}',this.value)">`;
- return `<div class="rec-card" style="margin-top:8px;"><div class="rec-h">Full-bed inspection (about 300 ft)</div>
-  <div class="sub">Walk the whole bed before finishing. Your answers are saved in the activity notes. This is your report, not a sensor check.</div>
+ return `<div class="rec-card" style="margin-top:8px;"><div class="rec-h">Post-irrigation check</div>
+  <div class="sub">Check the tail end and the valve box. Walk a bed only if something looks wrong. Your answers are saved with this run. This is your report, not a sensor reading.</div>
   <label style="margin-top:8px;">Did water reach the far end of the bed?</label>${sel('reach',[['','Choose'],['YES','Yes'],['NO','No'],['NOT_CHECKED','Not checked']],I.reach)}
   <label style="margin-top:8px;">Distribution along the bed</label>${sel('dist',[['','Choose'],['UNIFORM','Uniform'],['UNEVEN','Uneven'],['POOR','Poor']],I.dist)}
   <label style="margin-top:8px;">Leaks seen?</label>${sel('leaks',[['NO','No'],['YES','Yes']],I.leaks)}${I.leaks==='YES'?txt('leaksTxt',I.leaksTxt,'Where and how much'):''}
   <label style="margin-top:8px;">Blockages or clogged emitters?</label>${sel('block',[['NO','No'],['YES','Yes']],I.block)}${I.block==='YES'?txt('blockTxt',I.blockTxt,'Where'):''}
   <label style="margin-top:8px;">Other deficiencies for manager follow-up</label><input type="text" maxlength="500" value="${esc(I.notes||'')}" onchange="irrInspText_('${id}','notes',this.value)">
-  <div class="chk"><input type="checkbox" id="wIns-${id}" ${I.done?'checked':''} onchange="irrInspSet_('${id}','done',this.checked)"><label for="wIns-${id}" style="margin:0;color:var(--text);font-size:15px;">I walked the full bed and completed this inspection</label></div>
+  <div class="chk"><input type="checkbox" id="wIns-${id}" ${I.done?'checked':''} onchange="irrInspSet_('${id}','done',this.checked)"><label for="wIns-${id}" style="margin:0;color:var(--text);font-size:15px;">I completed this post-irrigation check</label></div>
  </div>`;
 }
 /** True when the valve was closed more than 60 s past the cutoff by the worker (not equipment-verified): a written reason is then required to finish. */
@@ -1127,30 +1135,29 @@ function irrOvrSync_(){const b=document.getElementById('irrCmpBtn');const s=st.s
 function irrWtrReady_(s){const d=st.wtr[s.id]&&st.wtr[s.id].data;if(!d||!d.water)return false;const w=d.water,I=irrInsp_(s.id);
  if(w.waterFlowStatus!=='CLOSED'||!w.physicalClosureConfirmedAt)return false;
  if(irrWtrNeedsReason_(s)&&!String(st.overrunReason||'').trim())return false;
- if(d.operatingMode==='MODE_B'&&!w.bedValveClosedAt)return false;
  if(!I.done||!I.reach||!I.dist)return false;
  if(I.leaks==='YES'&&!String(I.leaksTxt||'').trim())return false;
  if(I.block==='YES'&&!String(I.blockTxt||'').trim())return false;
  return true;}
-function irrWtrHint_(s){const d=st.wtr[s.id]&&st.wtr[s.id].data;if(!d||!d.water)return 'Loading the water status…';const w=d.water,I=irrInsp_(s.id);
+function irrWtrHint_(s){const d=st.wtr[s.id]&&st.wtr[s.id].data;if(!d||!d.water)return 'Loading the water status\u2026';const w=d.water,I=irrInsp_(s.id);
  if(w.waterFlowStatus!=='CLOSED'||!w.physicalClosureConfirmedAt)return 'Confirm the valve is physically off before finishing.';
- if(irrWtrNeedsReason_(s)&&!String(st.overrunReason||'').trim())return 'Enter why the valve was closed after the cutoff before finishing.';
- if(d.operatingMode==='MODE_B'&&!w.bedValveClosedAt)return 'Confirm the bed valve is physically closed before finishing.';
- if(!I.done||!I.reach||!I.dist)return 'Complete the full-bed inspection before finishing.';
+ if(irrWtrNeedsReason_(s)&&!String(st.overrunReason||'').trim())return 'Enter why the water ran past the cutoff before finishing.';
+ if(!I.done||!I.reach||!I.dist)return 'Complete the post-irrigation check before finishing.';
  if(I.leaks==='YES'&&!String(I.leaksTxt||'').trim())return 'Describe the leak before finishing.';
  if(I.block==='YES'&&!String(I.blockTxt||'').trim())return 'Describe the blockage before finishing.';
  return '';}
-function irrWtrGateSummary_(s){const ready=irrWtrReady_(s);
- return `<div class="irr-al ${ready?'ok':'amber'}" style="margin-top:8px;"><span class="ic">${ready?'\u2705':'\u26a0\ufe0f'}</span><div>${ready?'Valve closed and inspection recorded. Ready to finish.':esc(irrWtrHint_(s))}</div></div>`;}
+function irrWtrGateSummary_(s){const ready=irrWtrReady_(s),need=irrWtrNeedsReason_(s),d=st.wtr[s.id]&&st.wtr[s.id].data,secs=d&&d.water?Math.round(Number(d.water.overrunSeconds)||0):0;
+ const reason=need?`<div class="irr-al amber" style="margin-top:8px;"><span class="ic">\u26a0\ufe0f</span><div>The valve was closed ${secs} seconds after the cutoff. Enter why, then finish. The valve is already confirmed off and the zone is already released.</div></div><label>Why did the water run past the cutoff? (required)</label><input type="text" maxlength="300" value="${esc(st.overrunReason||'')}" oninput="st.overrunReason=this.value;irrOvrSync_()" onchange="st.overrunReason=this.value;render()">`:'';
+ return reason+`<div class="irr-al ${ready?'ok':'amber'}" style="margin-top:8px;"><span class="ic">${ready?'\u2705':'\u26a0\ufe0f'}</span><div>${ready?'Valve closed and check recorded. Ready to finish.':esc(irrWtrHint_(s))}</div></div>`;}
 /** Activity notes for an authorized irrigation completion: the inspection record, then the worker's own note. Other activities are unchanged. */
-function irrNotesPayload_(s,note){
- if(!irrWtrAuth_(s))return note;
+function irrNotesPayload_(s,note){return String(note||'').trim();}   // the check goes in its own fields (irrInspectionPayload_), not in the notes
+function irrInspectionPayload_(s){
+ if(!irrWtrAuth_(s))return {};
  const I=irrInsp_(s.id);
- const parts=['INSPECTION (full bed walked): '+(I.done?'yes':'no'),'Far end reached: '+(I.reach||'not recorded'),'Distribution: '+(I.dist||'not recorded'),
+ const parts=['Post-irrigation check completed: '+(I.done?'yes':'no'),'Far end reached: '+(I.reach||'not recorded'),'Distribution: '+(I.dist||'not recorded'),
   'Leaks: '+(I.leaks==='YES'?'YES - '+(I.leaksTxt||'no detail'):'NO'),'Blockages: '+(I.block==='YES'?'YES - '+(I.blockTxt||'no detail'):'NO')];
- if(String(I.notes||'').trim())parts.push('Deficiencies: '+String(I.notes).trim());
- if(String(note||'').trim())parts.push('Worker note: '+String(note).trim());
- return parts.join(' | ');}
+ return {inspectionFindings:parts.join(' | '),inspectionNotes:String(I.notes||'').trim()||undefined};
+}
 /** The water panel on an active or paused authorized irrigation card. Legacy cards get a short notice; their valve gate is unchanged. */
 function irrWtrPanelHtml_(s){
  if(!isIrrigation_(s)||!(s.status==='active'||s.status==='paused'))return '';
@@ -1160,16 +1167,14 @@ function irrWtrPanelHtml_(s){
  if(!W||(!W.data&&!W.err))return `<div class="irr-box">${head}<div class="sub"><span class="spin" style="display:inline-block;vertical-align:-3px;margin-right:6px;"></span>Loading water status…</div></div>`;
  if(!W.data)return `<div class="irr-box">${head}<div class="sub">${esc(W.err||'Could not load the water status.')}</div>${reload}</div>`;
  const d=W.data;
- if(d.authorized!=='FROZEN')return `<div class="irr-box">${head}<div class="sub">This run has no frozen authorization (legacy), so there is no water timer. Use the valve checkbox and overrun reason below, as before.</div></div>`;
- const w=d.water||{},mode=d.operatingMode,C=irrWtrChk_(s.id),I=irrInsp_(s.id);
+ if(d.authorized!=='FROZEN')return `<div class="irr-box">${head}<div class="sub">This run has no frozen authorization (legacy), so there is no water timer. Ask your manager to assign it again.</div></div>`;
+ const w=d.water||{},C=irrWtrChk_(s.id),I=irrInsp_(s.id);
  const flowing=w.waterFlowStatus==='FLOWING';
  const closed=w.waterFlowStatus==='CLOSED'&&!!w.physicalClosureConfirmedAt;
  const t=irrWtrTimers_(w);
- const modeTxt=mode==='MODE_B'?'MODE_B · individual bed':(mode==='MODE_A'?'MODE_A · whole zone':'Not set');
  const reqQ=(st.irrCtx[s.id]&&st.irrCtx[s.id].data&&st.irrCtx[s.id].data.requirement)||{};
  const gal=reqQ.targetGallons!=null?esc(reqQ.targetGallons)+' gal '+(reqQ.estimated?'(estimate)':'(calendar)'):'Not set';
- let html=`<div class="irr-box">${head}`;
- html+=`<div class="irr-r"><b>Operating mode:</b> ${esc(modeTxt)}</div>`;
+ let html=`<div class="irr-box">${head}${irrWtrClocksNote_()}`;
  html+=`<div class="irr-r"><b>Valve:</b> ${esc((d.targetValve&&d.targetValve.label)||'Not set')}</div>`;
  html+=`<div class="irr-r"><b>Authorized runtime:</b> ${w.authorizedRuntimeMinutes!=null?esc(w.authorizedRuntimeMinutes)+' min':'Not set'}</div>`;
  html+=`<div class="irr-r"><b>Planned gallons:</b> ${gal} <span class="irr-cap">not measured</span></div>`;
@@ -1178,19 +1183,18 @@ function irrWtrPanelHtml_(s){
  if(flowing){
   html+=`<div class="irr-r"><b>Water started:</b> ${esc(irrWtrClock_(w.waterFlowStartedAt))}</div>`;
   html+=`<div class="irr-r"><b>Water flow timer:</b> <span id="wflow-${esc(s.id)}">${esc(t.flow)}</span> <span class="irr-cap">runs independently of breaks</span></div>`;
-  html+=`<div class="irr-r"><b>Authorized cutoff:</b> ${esc(irrWtrClock_(w.authorizedCutoffAt))} · <span id="wcut-${esc(s.id)}">${esc(t.cut)}</span> <span class="irr-cap">alert only: water does not shut off by itself, you close the valve</span></div>`;
+  html+=`<div class="irr-r"><b>Authorized cutoff:</b> ${esc(irrWtrClock_(w.authorizedCutoffAt))} · <span id="wcut-${esc(s.id)}">${esc(t.cut)}</span> <span class="irr-cap">alert only</span></div>`;
  }
  if(closed){
   html+=`<div class="irr-r"><b>Physical closure:</b> ${esc(irrWtrClock_(w.physicalClosureConfirmedAt))} (${esc(irrWtrVerify_(w))})</div>`;
   html+=`<div class="irr-r"><b>Hydraulic runtime:</b> ${w.hydraulicRuntimeMinutes!=null?esc(w.hydraulicRuntimeMinutes)+' min':'Not recorded'} <span class="irr-cap">from the water timer, not labor time</span></div>`;
-  if(w.overrunFlag){html+=`<div class="irr-r"><b>Past cutoff:</b> ${esc(Math.round(Number(w.overrunSeconds)||0))} s</div>`;
-   if(irrWtrNeedsReason_(s))html+=`<div class="irr-al amber" style="margin-top:6px;"><span class="ic">⚠️</span><div>The valve was closed after the cutoff. Enter why before you finish.</div></div><label>Why did water run past the cutoff? (required)</label><input type="text" maxlength="300" value="${esc(st.overrunReason||'')}" oninput="st.overrunReason=this.value;irrOvrSync_()" onchange="st.overrunReason=this.value;render()">`;}
- }
+  if(w.overrunFlag){html+=`<div class="irr-r"><b>Closed after the cutoff:</b> ${esc(Math.round(Number(w.overrunSeconds)||0))} s</div>`;
+   if(irrWtrNeedsReason_(s))html+=`<div class="sub" style="margin-top:4px;">The zone is released. You will be asked why on the finish screen.</div>`;} }
  if(s.status==='paused'&&flowing)html+=`<div class="irr-al amber" style="margin-top:6px;"><span class="ic">⚠️</span><div>Water is still flowing during your break. Your break does not stop the water clock. If you must leave the bed, close the valve first.</div></div>`;
  if(flowing&&w.cutoffAlert&&w.cutoffAlert!=='NONE')html+=`<div class="banner" style="margin-top:8px;">Authorized irrigation time has ended. Return to the valve and physically close it, then confirm below. Keep this activity open until you finish. Pausing or resuming does not add water time.</div>`;
  if(flowing)html+=irrWtrCloseHtml_(s,d,C,busy);
  else if(!closed)html+=irrWtrStartHtml_(s,d,C,busy);
- if(closed){html+=irrWtrBedHtml_(s,d,C,busy)+irrWtrInspHtml_(s,I,busy);}
+ if(closed){html+=irrWtrInspHtml_(s,I,busy);}
  html+=reload+'</div>';
  return html;}
 
@@ -1214,7 +1218,7 @@ async function confirmComplete(id){
  if(kind==='SCOUT'&&!st.sc.noIssues&&!String(st.sc.symptom||'').trim()){st.cardErr[id]='Describe what you saw, or tick "No issues found on this walk".';render();return;}
  if(kind==='CONTROL'&&(!String(st.app.product||'').trim()||!String(st.app.qty||'').trim())){st.cardErr[id]='Enter the product and the quantity applied before finishing.';render();return;}
  st.pending[id]='completing';delete st.cardErr[id];st.err=null;st.lastChange=Date.now();render();
- let r=await api('end-activity',{sessionId:id,valveClosed:isIrrigation_(s)?!!st.valveOk:undefined,overrunReason:(isIrrigation_(s)&&(irrOverrun_(s)||irrWtrNeedsReason_(s)))?String(st.overrunReason||'').trim():undefined,scoutFinding:kind==='SCOUT'?{domain:st.sc.domain,severity:st.sc.severity,symptom:st.sc.symptom,requiresAction:!!st.sc.requiresAction,noIssues:!!st.sc.noIssues,photo:st.sc.photo?st.sc.photo.dataUrl:undefined}:undefined,applicationProduct:kind==='CONTROL'?String(st.app.product||'').trim():undefined,applicationQuantity:kind==='CONTROL'?String(st.app.qty||'').trim():undefined,quantity:st.qty,unit:st.unit,notes:irrNotesPayload_(s,st.notes),isFinalHarvest:!!st.isFinal,grade:st.grade||'',coldChainCompliant:s.activityId==='ACT_018'?(st.coldChain==='yes'?true:st.coldChain==='no'?false:undefined):undefined,scannedBed:s.activityId==='ACT_018'?((st.bedScan?st.bedScan.raw:(st.bedScanRaw||'').trim())||undefined):undefined,intakeLotId:s.activityId==='ACT_018'?((st.intakeIn||'').trim()||undefined):undefined});
+ let r=await api('end-activity',{sessionId:id,valveClosed:isIrrigation_(s)?!!st.valveOk:undefined,overrunReason:(isIrrigation_(s)&&(irrOverrun_(s)||irrWtrNeedsReason_(s)))?String(st.overrunReason||'').trim():undefined,scoutFinding:kind==='SCOUT'?{domain:st.sc.domain,severity:st.sc.severity,symptom:st.sc.symptom,requiresAction:!!st.sc.requiresAction,noIssues:!!st.sc.noIssues,photo:st.sc.photo?st.sc.photo.dataUrl:undefined}:undefined,applicationProduct:kind==='CONTROL'?String(st.app.product||'').trim():undefined,applicationQuantity:kind==='CONTROL'?String(st.app.qty||'').trim():undefined,quantity:st.qty,unit:st.unit,notes:irrNotesPayload_(s,st.notes),inspectionFindings:irrInspectionPayload_(s).inspectionFindings,inspectionNotes:irrInspectionPayload_(s).inspectionNotes,isFinalHarvest:!!st.isFinal,grade:st.grade||'',coldChainCompliant:s.activityId==='ACT_018'?(st.coldChain==='yes'?true:st.coldChain==='no'?false:undefined):undefined,scannedBed:s.activityId==='ACT_018'?((st.bedScan?st.bedScan.raw:(st.bedScanRaw||'').trim())||undefined):undefined,intakeLotId:s.activityId==='ACT_018'?((st.intakeIn||'').trim()||undefined):undefined});
  if(handleAuthError(r)){delete st.pending[id];return;}
  // A lost reply, or "not active" because the first tap already closed it: ask the server before calling it a failure.
  if(isTransient_(r)||(!r.ok&&r.code==='SESSION_NOT_ACTIVE')){if(await sessionIsClosed_(id))r={ok:true};}
