@@ -831,6 +831,10 @@ function irrBedPrepHtml_(s){
  const kv=(k,v)=>`<div><div class="k">${k}</div><div class="v">${v}</div></div>`;
  const start=p.scheduledStart&&!isNaN(Date.parse(p.scheduledStart))?new Date(p.scheduledStart).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'}):'';
  const needPrep=s.status==='assigned'&&!p.confirmed, P=irrPrep_(s.id), id=esc(s.id);
+ // This run's own bed(s), spelled out up front so the zone's full bed span (below, shared infrastructure) is never read as the watering instruction.
+ const selTxt=sel.length?sel.map(b=>esc(b)).join(', '):'(no beds selected)';
+ const scopeBanner=p.wholeZone?`<div class="irr-r" style="margin-top:0;"><b>This run waters every production bed in zone ${esc(p.zoneId||'')}.</b></div>`
+   :`<div class="irr-r" style="margin-top:0;"><b>This run waters ${selTxt} only.</b> Zone ${esc(p.zoneId||'')} (valve box ${p.valveBox?esc(p.valveBox):na('not set')}, beds ${p.bedSpan?esc(p.bedSpan):na('not set')}) is the shared supply line for this run \u2014 opening the zone valve does not water every bed in it, only the bed(s) whose own valve you open.</div>`;
  /* Non-blocking: shown only before the run starts, and only when the server says the pump / pipe values are not engineer-approved. Start stays enabled; the server
     refuses the start itself (HYDRAULIC_NOT_APPROVED), so this notice never decides anything. A missing field (older server) shows nothing. */
  const hydNote=(s.status==='assigned'&&p.hydraulicApproved===false)?`<div class="irr-al amber" style="margin-top:8px;"><span class="ic">\u26a0\ufe0f</span><div><b>Engineer approval pending.</b> The pump and pipe settings are not approved yet, so the server may not let this run start. You can still try Start. If it is refused, tell your manager.</div></div>`:'';
@@ -840,16 +844,17 @@ function irrBedPrepHtml_(s){
   <div class="sub" style="margin-top:4px;">This is your own confirmation. It is recorded with your name.</div>`
   :(p.confirmed?`<div class="sub" style="margin-top:6px;">\u2705 Valve set-up confirmed${p.confirmedBy?' by '+esc(p.confirmedBy):''}.</div>`:'');
  return `<div class="rec-card" style="margin-top:8px;border-left:8px solid ${zc[1]};"><div class="rec-h"><span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:${zc[1]};margin-right:6px;vertical-align:-1px;"></span>${esc(p.zoneId||'Zone not set')}${zc[0]?' \u00b7 '+esc(zc[0]):''}</div>
-  <div class="irr-stats">${kv('Valve box',p.valveBox?esc(p.valveBox):na('Not set'))}${kv('Beds',p.bedSpan?esc(p.bedSpan):na('Not set'))}${kv('Pressure',p.targetPsi!=null?esc(p.targetPsi)+' PSI':na('Not set'))}${kv('Run time',rt)}</div>
-  <div class="irr-r" style="margin-top:6px;"><b>Water target:</b> ${gal}</div>
+  ${scopeBanner}
+  <div class="irr-stats">${kv('Valve box',p.valveBox?esc(p.valveBox):na('Not set'))}${kv('Zone span (shared infrastructure)',p.bedSpan?esc(p.bedSpan):na('Not set'))}${kv('Pressure',p.targetPsi!=null?esc(p.targetPsi)+' PSI':na('Not set'))}${kv('Run time ('+(p.wholeZone?'zone valve':selTxt)+')',rt)}</div>
+  <div class="irr-r" style="margin-top:6px;"><b>Water target (${p.wholeZone?'zone total':selTxt}):</b> ${gal}</div>
   ${start?`<div class="irr-r"><b>Scheduled start:</b> ${esc(start)}</div>`:''}
-  <div class="irr-r" style="margin-top:6px;"><b>Open beds (${sel.length}):</b> ${p.wholeZone?'every production bed in the zone. ':''}${list(sel)}</div>
-  <div class="irr-r"><b>Verify closed (${sibs.length}):</b> ${sibs.length?list(sibs):'none, the whole zone is open'}</div>
-  ${fl?`<div class="irr-r"><b>Tail-end flush (${esc(fl)}):</b> verify the flush valve is closed before the water starts.</div>`:''}
+  <div class="irr-r" style="margin-top:6px;"><b>Open (${sel.length}):</b> ${p.wholeZone?'every production bed in the zone. ':'Walk to '+(sel.length>1?'these beds':'this bed')+' and open '+(sel.length>1?'their own valves':'its own valve')+'. '}${list(sel)}</div>
+  <div class="irr-r"><b>Verify closed, do not open (${sibs.length}):</b> ${sibs.length?list(sibs)+' \u2014 confirm these, do not operate them.':'none, the whole zone is open'}</div>
+  ${fl?`<div class="irr-r"><b>Tail-end flush (${esc(fl)}):</b> closed before you start, and kept closed (do not open) for the whole watering.</div>`:''}
   ${p.notes?`<div class="irr-r"><b>Manager notes:</b> ${esc(p.notes)}</div>`:''}
   ${hydNote}
   ${prep}
-  <div class="sub" style="margin-top:6px;">Work at the valve box and the valves listed. For routine watering do not walk the beds or open individual takeoffs. If you see a leak, a blockage or a broken part, report it to your manager (a zone check, ACT_013, or the maintenance log handles repairs).</div></div>`;
+  <div class="sub" style="margin-top:6px;">${p.wholeZone?'Work at the valve box and the valves listed. For routine watering do not walk the beds or open individual takeoffs.':'Walk only to '+(sel.length>1?'the beds listed under Open':'the bed listed under Open')+' to work its valve. Do not open, close or otherwise touch the valve or takeoff of any other bed, including the flush valve.'} If you see a leak, a blockage or a broken part, report it to your manager (a zone check, ACT_013, or the maintenance log handles repairs).</div></div>`;
 }
 function irrigationPanelHtml_(s){
  if(!isIrrigation_(s)||!(s.status==='active'||s.status==='paused'))return '';
@@ -1041,7 +1046,8 @@ function irrWtrLabel_(d){const w=d.water||{};
 function irrWtrVerify_(w){return w.physicalClosureVerification==='INDEPENDENTLY_VERIFIED'?'verified by equipment':'recorded by you, not sensor-verified';}
 /* Plain statements shown at the top of the water panel: two separate clocks, and the countdown / cutoff are alerts only. */
 function irrWtrClocksNote_(){
- return `<div class="irr-al amber" style="margin-top:6px;"><span class="ic">\u26a0\ufe0f</span><div><b>The countdown and the cutoff alert are alerts only.</b> They do not shut the water off. You must walk to the valve and close it yourself.</div></div>
+ const who=(st.me&&st.me.name)?shortName(st.me.name):'You';
+ return `<div class="irr-al amber" style="margin-top:6px;"><span class="ic">\u26a0\ufe0f</span><div><b>The countdown and the cutoff alert are alerts only.</b> They do not shut the water off. ${esc(who)}, you are responsible for walking to the valve and closing it yourself at cutoff.</div></div>
  <div class="irr-al info" style="margin-top:6px;"><span class="ic">\u2139\ufe0f</span><div><b>Two separate clocks.</b> Work timer: Start, Pause, Resume, Complete. Water timer: starts when you tap Start water and ends when you confirm the valve off. Pausing your work never pauses the water.</div></div>`;
 }
 /** Display ticker, called once a second. Updates text only; asks the server for fresh state at the cutoff and about every minute while flowing. */
