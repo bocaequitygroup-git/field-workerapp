@@ -1193,7 +1193,7 @@ function suppHtml_(s){
  if(!isIrrigation_(s)||s.status!=='completed')return '';
  const q=(st.supp&&st.supp[s.id])||{}, id=esc(s.id);
  const msg=q.msg?`<div class="sub" style="margin-top:6px;">${esc(q.msg)}</div>`:'';
- if(q.done)return `<div class="irr-al ok" style="margin-top:8px;"><span class="ic">\u2705</span><div>Request sent to your manager. They will create a new run if they approve it.</div></div>`;
+ if(q.done)return `<div class="irr-al ok" style="margin-top:8px;"><span class="ic">\u2705</span><div>SENT to your manager at ${esc(q.sentAt||'')}. They decide the gallons and create a new run. Nothing starts until they do. You do not need to send it again.</div></div>`;
  if(!q.open)return `<div style="margin-top:8px;"><button class="btn secondary" style="width:auto;padding:6px 14px;" onclick="suppOpen_('${id}')">+ Request more water</button>${msg}</div>`;
  return `<div class="rec-card" style="margin-top:8px;"><div class="rec-h">Request more water</div>
   <div class="sub">Water is closed on this task. Your manager decides how many more gallons, and creates a new run. Nothing starts now.</div>
@@ -1206,16 +1206,28 @@ function suppHtml_(s){
 function suppOpen_(id){st.supp=st.supp||{};st.supp[id]={open:true,reason:'',obs:'',busy:false,msg:'',done:false};render();}
 function suppClose_(id){if(st.supp&&st.supp[id])st.supp[id].open=false;render();}
 function suppSet_(id,k,v){st.supp=st.supp||{};st.supp[id]=st.supp[id]||{};st.supp[id][k]=v;}
+/** Plain-language result for a request that was NOT sent. The manager has received nothing in these cases. */
+function suppErrText_(r){
+ const c=(r&&r.code)||'', e=(r&&(r.error||r.message))||'';
+ if(c==='UNKNOWN_ACTION') return 'NOT SENT. The live system does not accept this request yet, so your manager has NOT received it. Tell your manager. Do not keep tapping.';
+ if(c==='FORBIDDEN'||c==='ROLE_NOT_ALLOWED') return 'NOT SENT. Your account is not allowed to send this request.';
+ if(c==='NETWORK'||c==='NETWORK_ERROR') return 'NOT SENT. No connection to the server. Try again when you have signal.';
+ return 'NOT SENT: '+(e||'unknown error')+'. Your manager has NOT received it.';
+}
 async function suppSubmit_(id){
  st.supp=st.supp||{};const q=st.supp[id]||(st.supp[id]={});
+ if(q.busy) return;
  const reason=String(q.reason||'').trim();
- if(!reason){q.msg='Say why the bed needs more water.';render();return;}
- q.busy=true;q.msg='';render();
+ if(!reason){q.msg='NOT SENT. Say why the bed needs more water first.';render();return;}
+ q.busy=true;q.msg='Sending…';render();
  const r=await api('request-additional-water',{sessionId:id,reason:reason,observations:String(q.obs||'').trim()});
  q.busy=false;
  if(handleAuthError(r))return;
- if(r&&r.ok){q.open=false;q.done=true;q.msg='';}
- else{q.msg=(r&&(r.error||r.message))||'Could not send the request.';}
+ if(r&&r.ok){
+  q.open=false;q.done=true;q.sentAt=new Date().toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});q.msg='';
+ }else{
+  q.msg=suppErrText_(r);
+ }
  render();
 }
 
