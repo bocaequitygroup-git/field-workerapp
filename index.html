@@ -845,7 +845,7 @@ function irrBedPrepHtml_(s){
   :(p.confirmed?`<div class="sub" style="margin-top:6px;">\u2705 Valve set-up confirmed${p.confirmedBy?' by '+esc(p.confirmedBy):''}.</div>`:'');
  return `<div class="rec-card" style="margin-top:8px;border-left:8px solid ${zc[1]};"><div class="rec-h"><span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:${zc[1]};margin-right:6px;vertical-align:-1px;"></span>${esc(p.zoneId||'Zone not set')}${zc[0]?' \u00b7 '+esc(zc[0]):''}</div>
   ${scopeBanner}
-  <div class="irr-stats">${kv('Valve box',p.valveBox?esc(p.valveBox):na('Not set'))}${kv('Zone span (shared infrastructure)',p.bedSpan?esc(p.bedSpan):na('Not set'))}${kv('Pressure',p.targetPsi!=null?esc(p.targetPsi)+' PSI':na('Not set'))}${kv('Run time ('+(p.wholeZone?'zone valve':selTxt)+')',rt)}</div>
+  <div class="irr-stats">${kv('Valve box',p.valveBox?esc(p.valveBox):na('Not set'))}${kv('Zone span (shared infrastructure)',p.bedSpan?esc(p.bedSpan):na('Not set'))}${kv('Pressure',p.targetPsi!=null?esc(p.targetPsi)+' PSI':na('Not set'))}${kv('Planned run time (not bed-verified)',rt)}</div>
   <div class="irr-r" style="margin-top:6px;"><b>Water target (${p.wholeZone?'zone total':selTxt}):</b> ${gal}</div>
   ${start?`<div class="irr-r"><b>Scheduled start:</b> ${esc(start)}</div>`:''}
   <div class="irr-r" style="margin-top:6px;"><b>Open (${sel.length}):</b> ${p.wholeZone?'every production bed in the zone. ':'Walk to '+(sel.length>1?'these beds':'this bed')+' and open '+(sel.length>1?'their own valves':'its own valve')+'. '}${list(sel)}</div>
@@ -1118,7 +1118,7 @@ function irrWtrCloseHtml_(s,d,C,busy){
  const ready=!!C.valve&&!!C.stopped&&!busy;
  return `<div class="rec-card" style="margin-top:8px;"><div class="rec-h">Close the valve</div>
   <div class="sub">Walk to the valve, close it, and check that the water has stopped.</div>
-  <div class="chk"><input type="checkbox" id="wVal-${id}" ${C.valve?'checked':''} onchange="irrWtrSet_('${id}','valve',this.checked)"><label for="wVal-${id}" style="margin:0;color:var(--text);font-size:15px;">I have physically closed the zone valve</label></div>
+  <div class="chk"><input type="checkbox" id="wVal-${id}" ${C.valve?'checked':''} onchange="irrWtrSet_('${id}','valve',this.checked)"><label for="wVal-${id}" style="margin:0;color:var(--text);font-size:15px;">I have physically closed the ${esc(s.bedId||'')} bed valve</label></div>
   <div class="chk"><input type="checkbox" id="wStp-${id}" ${C.stopped?'checked':''} onchange="irrWtrSet_('${id}','stopped',this.checked)"><label for="wStp-${id}" style="margin:0;color:var(--text);font-size:15px;">I have confirmed water has stopped</label></div>
   ${alert}
   <button class="btn conf" style="margin-top:10px;" ${ready?'':'disabled'} onclick="irrWtrCloseWater_('${id}')">${busy?'Confirming\u2026':'Confirm valve physically off'}</button>
@@ -1169,6 +1169,24 @@ function irrInspectionPayload_(s){
  return {inspectionFindings:parts.join(' | '),inspectionNotes:String(I.notes||'').trim()||undefined};
 }
 /** The water panel on an active or paused authorized irrigation card. Legacy cards get a short notice; their valve gate is unchanged. */
+/** Top-of-card water banner: shown only while water is flowing. The live timers use the same span ids as the ticker (wflow-, wcut-). */
+function irrWtrBannerHtml_(s){
+ if(!isIrrigation_(s)||!(s.status==='active'||s.status==='paused'))return '';
+ const W=st.wtr[s.id],d=W&&W.data;
+ if(!d||d.authorized!=='FROZEN')return '';
+ const w=d.water||{};
+ if(w.waterFlowStatus!=='FLOWING')return '';
+ const t=irrWtrTimers_(w),bed=esc(s.bedId||'');
+ const reached=!!(w.cutoffAlert&&w.cutoffAlert!=='NONE');
+ const bg=reached?'#b00020':'#0a6e3a';
+ const title=reached?`CUTOFF REACHED \u00b7 close the ${bed} bed valve, then confirm`:`WATER RUNNING \u00b7 ${bed} bed valve`;
+ return `<div id="wbanner-${esc(s.id)}" style="background:${bg};color:#fff;border-radius:12px;padding:12px 14px;margin:8px 0;">
+  <div style="font-size:13px;font-weight:800;letter-spacing:.04em;">${title}</div>
+  <div style="font-size:30px;font-weight:800;line-height:1.1;margin-top:4px;"><span id="wflow-${esc(s.id)}">${esc(t.flow)}</span></div>
+  <div style="font-size:14px;margin-top:4px;">Water timer \u00b7 runs through breaks</div>
+  <div style="font-size:14px;margin-top:2px;">Cutoff alert: <span id="wcut-${esc(s.id)}">${esc(t.cut)}</span> (alert only, does not shut the water off)</div>
+ </div>`;
+}
 function irrWtrPanelHtml_(s){
  if(!isIrrigation_(s)||!(s.status==='active'||s.status==='paused'))return '';
  const W=st.wtr[s.id],busy=!!st.pending[s.id];
@@ -1185,15 +1203,14 @@ function irrWtrPanelHtml_(s){
  const reqQ=(st.irrCtx[s.id]&&st.irrCtx[s.id].data&&st.irrCtx[s.id].data.requirement)||{};
  const gal=reqQ.targetGallons!=null?esc(reqQ.targetGallons)+' gal '+(reqQ.estimated?'(estimate)':'(calendar)'):'Not set';
  let html=`<div class="irr-box">${head}${irrWtrClocksNote_()}`;
- html+=`<div class="irr-r"><b>Valve:</b> ${esc((d.targetValve&&d.targetValve.label)||'Not set')}</div>`;
- html+=`<div class="irr-r"><b>Authorized runtime:</b> ${w.authorizedRuntimeMinutes!=null?esc(w.authorizedRuntimeMinutes)+' min':'Not set'}</div>`;
+ html+=`<div class="irr-r"><b>Valve:</b> ${esc(s.bedId||'')} bed valve <span class="irr-cap">(supplied from zone ${esc((d.targetValve&&d.targetValve.label)||'not set')})</span></div>`;
+ const rtVerified=!!(d.bedFlowVerified===true||w.bedFlowVerified===true);
+ html+=`<div class="irr-r"><b>${rtVerified?'Authorized runtime':'Planned runtime (not bed-verified)'}:</b> ${w.authorizedRuntimeMinutes!=null?esc(w.authorizedRuntimeMinutes)+' min':'Not set'}</div>`;
  html+=`<div class="irr-r"><b>Planned gallons:</b> ${gal} <span class="irr-cap">not measured</span></div>`;
  html+=`<div class="irr-r"><b>Water status:</b> ${esc(irrWtrLabel_(d))}</div>`;
  html+=`<div class="irr-r"><b>Activity status:</b> ${s.status==='paused'?'Paused (labor clock stopped; water clock not affected)':'Active'}</div>`;
  if(flowing){
   html+=`<div class="irr-r"><b>Water started:</b> ${esc(irrWtrClock_(w.waterFlowStartedAt))}</div>`;
-  html+=`<div class="irr-r"><b>Water flow timer:</b> <span id="wflow-${esc(s.id)}">${esc(t.flow)}</span> <span class="irr-cap">runs independently of breaks</span></div>`;
-  html+=`<div class="irr-r"><b>Authorized cutoff:</b> ${esc(irrWtrClock_(w.authorizedCutoffAt))} · <span id="wcut-${esc(s.id)}">${esc(t.cut)}</span> <span class="irr-cap">alert only</span></div>`;
  }
  if(closed){
   html+=`<div class="irr-r"><b>Physical closure:</b> ${esc(irrWtrClock_(w.physicalClosureConfirmedAt))} (${esc(irrWtrVerify_(w))})</div>`;
@@ -1616,6 +1633,7 @@ function renderHome(){
       <div class="sub">${esc(actLine_(s))}</div>
       ${s.description?`<div class="sub">${esc(s.description)}</div>`:''}</div>
       <div class="timer" id="timer-${s.id}" style="text-align:right;flex:none;">${assigned?'Not started':fmt(elapsed(s))}</div></div>
+      ${irrWtrBannerHtml_(s)}
       ${dsPrepLine_(s)}
       ${fertLine_(s)}
       ${irrBedPrepHtml_(s)}
