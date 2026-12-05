@@ -1130,6 +1130,7 @@ function irrWtrInspHtml_(s,I,busy){
  const sel=(k,opts,v)=>`<select onchange="irrInspSet_('${id}','${k}',this.value)">${opts.map(o=>`<option value="${o[0]}" ${v===o[0]?'selected':''}>${esc(o[1])}</option>`).join('')}</select>`;
  const txt=(k,v,ph)=>`<input type="text" maxlength="300" placeholder="${esc(ph)}" value="${esc(v||'')}" onchange="irrInspText_('${id}','${k}',this.value)">`;
  return `<div class="rec-card" style="margin-top:8px;"><div class="rec-h">Post-irrigation check</div>
+  ${I.done?'<div class="irr-al ok" style="margin-bottom:8px;"><span class="ic">\u2705</span><div><b>Post-irrigation check done.</b> Recorded with this run.</div></div>':''}
   <div class="sub">Check the tail end and the valve box. Walk a bed only if something looks wrong. Your answers are saved with this run. This is your report, not a sensor reading.</div>
   <label style="margin-top:8px;">Did water reach the far end of the bed?</label>${sel('reach',[['','Choose'],['YES','Yes'],['NO','No'],['NOT_CHECKED','Not checked']],I.reach)}
   <label style="margin-top:8px;">Distribution along the bed</label>${sel('dist',[['','Choose'],['UNIFORM','Uniform'],['UNEVEN','Uneven'],['POOR','Poor']],I.dist)}
@@ -1160,7 +1161,7 @@ function irrWtrGateSummary_(s){const ready=irrWtrReady_(s),need=irrWtrNeedsReaso
  const reason=need?`<div class="irr-al amber" style="margin-top:8px;"><span class="ic">\u26a0\ufe0f</span><div>The valve was closed ${secs} seconds after the cutoff. Enter why, then finish. The valve is already confirmed off and the zone is already released.</div></div><label>Why did the water run past the cutoff? (required)</label><input type="text" maxlength="300" value="${esc(st.overrunReason||'')}" oninput="st.overrunReason=this.value;irrOvrSync_()" onchange="st.overrunReason=this.value;render()">`:'';
  return reason+`<div class="irr-al ${ready?'ok':'amber'}" style="margin-top:8px;"><span class="ic">${ready?'\u2705':'\u26a0\ufe0f'}</span><div>${ready?'Valve closed and check recorded. Ready to finish.':esc(irrWtrHint_(s))}</div></div>`;}
 /** Activity notes for an authorized irrigation completion: the inspection record, then the worker's own note. Other activities are unchanged. */
-function irrNotesPayload_(s,note){return String(note||'').trim();}   // the check goes in its own fields (irrInspectionPayload_), not in the notes
+function irrNotesPayload_(s,note){const e=String((st.early&&st.early[s.id])||'').trim(),n=String(note||'').trim();return (e?'Water stopped early: '+e:'')+(e&&n?' | ':'')+n;}   // the check goes in its own fields (irrInspectionPayload_), not in the notes
 function irrInspectionPayload_(s){
  if(!irrWtrAuth_(s))return {};
  const I=irrInsp_(s.id);
@@ -1170,6 +1171,54 @@ function irrInspectionPayload_(s){
 }
 /** The water panel on an active or paused authorized irrigation card. Legacy cards get a short notice; their valve gate is unchanged. */
 /** Top-of-card water banner: shown only while water is flowing. The live timers use the same span ids as the ticker (wflow-, wcut-). */
+/** Water closed before the authorized runtime ran out. Uses the water timer only, never labor time. One minute of tolerance. */
+function irrEarlyInfo_(w){
+ const closed=w.waterFlowStatus==='CLOSED'&&!!w.physicalClosureConfirmedAt;
+ const planned=Number(w.authorizedRuntimeMinutes), hasActual=w.hydraulicRuntimeMinutes!=null&&isFinite(Number(w.hydraulicRuntimeMinutes));
+ const actual=hasActual?Number(w.hydraulicRuntimeMinutes):null;
+ return {closed:closed,planned:planned,actual:actual,early:closed&&planned>0&&hasActual&&actual<planned-1};
+}
+/** Indicator and optional explanation when the water stopped early. The explanation is sent with the completion (notes). */
+function irrEarlyNoticeHtml_(s,w){
+ const info=irrEarlyInfo_(w);
+ if(!info.early)return '';
+ const id=esc(s.id), r=(st.early&&st.early[s.id])||'';
+ return `<div class="irr-al amber" style="margin-top:8px;"><span class="ic">\u26a0\ufe0f</span><div><b>Water stopped early.</b> Closed after ${info.actual.toFixed(2)} min of the ${info.planned} min planned. Explaining is optional.</div></div>
+  <label>Why did the water stop early? (optional)</label><input type="text" maxlength="300" value="${esc(r)}" oninput="irrEarlySet_('${id}',this.value)">`;
+}
+function irrEarlySet_(id,v){st.early=st.early||{};st.early[id]=v;}
+
+/** Additional-water request, shown on a completed irrigation task. Sends a request only; the manager decides the gallons. */
+function suppHtml_(s){
+ if(!isIrrigation_(s)||s.status!=='completed')return '';
+ const q=(st.supp&&st.supp[s.id])||{}, id=esc(s.id);
+ const msg=q.msg?`<div class="sub" style="margin-top:6px;">${esc(q.msg)}</div>`:'';
+ if(q.done)return `<div class="irr-al ok" style="margin-top:8px;"><span class="ic">\u2705</span><div>Request sent to your manager. They will create a new run if they approve it.</div></div>`;
+ if(!q.open)return `<div style="margin-top:8px;"><button class="btn secondary" style="width:auto;padding:6px 14px;" onclick="suppOpen_('${id}')">+ Request more water</button>${msg}</div>`;
+ return `<div class="rec-card" style="margin-top:8px;"><div class="rec-h">Request more water</div>
+  <div class="sub">Water is closed on this task. Your manager decides how many more gallons, and creates a new run. Nothing starts now.</div>
+  <label style="margin-top:8px;">Why does the bed need more water? (required)</label><input type="text" maxlength="200" value="${esc(q.reason||'')}" oninput="suppSet_('${id}','reason',this.value)">
+  <label style="margin-top:8px;">Observations about the bed or soil (optional)</label><input type="text" maxlength="300" value="${esc(q.obs||'')}" oninput="suppSet_('${id}','obs',this.value)">
+  ${msg}
+  <button class="btn conf" style="margin-top:10px;" ${q.busy?'disabled':''} onclick="suppSubmit_('${id}')">${q.busy?'Sending\u2026':'Send request to manager'}</button>
+  <button class="btn secondary" style="margin-top:6px;" onclick="suppClose_('${id}')">Cancel</button></div>`;
+}
+function suppOpen_(id){st.supp=st.supp||{};st.supp[id]={open:true,reason:'',obs:'',busy:false,msg:'',done:false};render();}
+function suppClose_(id){if(st.supp&&st.supp[id])st.supp[id].open=false;render();}
+function suppSet_(id,k,v){st.supp=st.supp||{};st.supp[id]=st.supp[id]||{};st.supp[id][k]=v;}
+async function suppSubmit_(id){
+ st.supp=st.supp||{};const q=st.supp[id]||(st.supp[id]={});
+ const reason=String(q.reason||'').trim();
+ if(!reason){q.msg='Say why the bed needs more water.';render();return;}
+ q.busy=true;q.msg='';render();
+ const r=await api('request-additional-water',{sessionId:id,reason:reason,observations:String(q.obs||'').trim()});
+ q.busy=false;
+ if(handleAuthError(r))return;
+ if(r&&r.ok){q.open=false;q.done=true;q.msg='';}
+ else{q.msg=(r&&(r.error||r.message))||'Could not send the request.';}
+ render();
+}
+
 function irrWtrBannerHtml_(s){
  if(!isIrrigation_(s)||!(s.status==='active'||s.status==='paused'))return '';
  const W=st.wtr[s.id],d=W&&W.data;
@@ -1203,7 +1252,8 @@ function irrWtrPanelHtml_(s){
  const reqQ=(st.irrCtx[s.id]&&st.irrCtx[s.id].data&&st.irrCtx[s.id].data.requirement)||{};
  const gal=reqQ.targetGallons!=null?esc(reqQ.targetGallons)+' gal '+(reqQ.estimated?'(estimate)':'(calendar)'):'Not set';
  let html=`<div class="irr-box">${head}${irrWtrClocksNote_()}`;
- html+=`<div class="irr-r"><b>Valve:</b> ${esc(s.bedId||'')} bed valve <span class="irr-cap">(supplied from zone ${esc((d.targetValve&&d.targetValve.label)||'not set')})</span></div>`;
+ const zl=String((d.targetValve&&d.targetValve.label)||'').replace(/^zone valve\s*/i,'').trim();
+ html+=`<div class="irr-r"><b>Valve:</b> ${esc(s.bedId||'')} bed valve <span class="irr-cap">(supplied from zone valve ${esc(zl||'not set')})</span></div>`;
  const rtVerified=!!(d.bedFlowVerified===true||w.bedFlowVerified===true);
  html+=`<div class="irr-r"><b>${rtVerified?'Authorized runtime':'Planned runtime (not bed-verified)'}:</b> ${w.authorizedRuntimeMinutes!=null?esc(w.authorizedRuntimeMinutes)+' min':'Not set'}</div>`;
  html+=`<div class="irr-r"><b>Planned gallons:</b> ${gal} <span class="irr-cap">not measured</span></div>`;
@@ -1217,6 +1267,7 @@ function irrWtrPanelHtml_(s){
   html+=`<div class="irr-r"><b>Hydraulic runtime:</b> ${w.hydraulicRuntimeMinutes!=null?esc(w.hydraulicRuntimeMinutes)+' min':'Not recorded'} <span class="irr-cap">from the water timer, not labor time</span></div>`;
   if(w.overrunFlag){html+=`<div class="irr-r"><b>Closed after the cutoff:</b> ${esc(Math.round(Number(w.overrunSeconds)||0))} s</div>`;
    if(irrWtrNeedsReason_(s))html+=`<div class="sub" style="margin-top:4px;">The zone is released. You will be asked why on the finish screen.</div>`;} }
+ if(closed)html+=irrEarlyNoticeHtml_(s,w);
  if(s.status==='paused'&&flowing)html+=`<div class="irr-al amber" style="margin-top:6px;"><span class="ic">⚠️</span><div>Water is still flowing during your break. Your break does not stop the water clock. If you must leave the bed, close the valve first.</div></div>`;
  if(flowing&&w.cutoffAlert&&w.cutoffAlert!=='NONE')html+=`<div class="banner" style="margin-top:8px;">Authorized irrigation time has ended. Return to the valve and physically close it, then confirm below. Keep this activity open until you finish. Pausing or resuming does not add water time.</div>`;
  if(flowing)html+=irrWtrCloseHtml_(s,d,C,busy);
@@ -1463,7 +1514,7 @@ function logListHtml_(){
   out+=g.map(s=>`<div class="card"><div class="logrow"><div>
     <div style="font-weight:700;">${esc(s.bedId)} · ${esc(s.block)}</div>
     <div class="sub">${esc(actLine_(s))}</div>
-    <div class="sub">${esc(timeOf_(s.startTime))} – ${esc(timeOf_(s.endTime))}</div>${reviewHtml_(s)}</div>
+    <div class="sub">${esc(timeOf_(s.startTime))} – ${esc(timeOf_(s.endTime))}</div>${reviewHtml_(s)}${suppHtml_(s)}</div>
     <div class="logdur">${fmt(elapsed(s))}</div></div></div>`).join('');
  });
  return out;
@@ -1644,7 +1695,7 @@ function renderHome(){
     return `<div class="card">
     ${topSection}
     ${st.cardErr[s.id]?`<div class="banner">${esc(st.cardErr[s.id])}</div>`:''}
-    ${justDone?`<div class="done-note">✓ Completed</div>`:assigned?(starting?`
+    ${justDone?`<div class="done-note">✓ Completed</div>${suppHtml_(s)}`:assigned?(starting?`
       <div class="progress"><span class="spin"></span>Starting…</div>`:`
       ${startScanHtml_(s)}`):completingNow?`
       <div class="progress"><span class="spin"></span>Completing…</div>`:completing?`
