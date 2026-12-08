@@ -887,10 +887,12 @@ function irrigationPanelHtml_(s){
  const psiTxt=q.targetPsi!=null?esc(q.targetPsi)+' psi':na('Not set');
  const depthTxt=q.targetDepthInches!=null?esc(q.targetDepthInches)+' in':na('Not set');
  const stageTxt=q.lifecycleStage?esc(q.lifecycleStage)+(q.reducedDepth?' · reduced depth (pre-harvest)':q.reducedFrequency?' · reduced frequency (pre-harvest)':''):na('Not recorded');
- const runTxt=q.runtime&&q.runtime.minutes!=null?`${esc(q.runtime.minutes)} min <span class="irr-cap">zone-wide total</span>`:na('Not calculated');
+ const runTxt=q.runtime&&q.runtime.minutes!=null?`${esc(q.runtime.minutes)} min`:na('Not calculated');
+ const ownParts=[]; if(q.runtime&&q.runtime.ownMinutes!=null) ownParts.push(esc(q.runtime.ownMinutes)+' min'); if(q.runtime&&q.runtime.budgetedGallons!=null) ownParts.push(esc(Number(q.runtime.budgetedGallons).toLocaleString('en-US'))+' gal');
+ const ownTxt=ownParts.join(' \u00b7 ');
  const shiftTxt=q.shiftWindow?esc(String(q.shiftWindow).replace(/^(\S+)\s*\((.+)\)\s*$/,'$1 \u00b7 $2')):na('Not defined');
  const detBig=v=>`<span class="big">${v}</span>`;
- const det=`<div class="full">${detBig(cropTxt||na('Not recorded'))}</div><div class="full sub">${cohortTxt}</div><div>${stageTxt}</div><div>Bed ${esc(d.bed.bedId)} \u00b7 ${esc(d.bed.blockId||s.block||'')}</div><div class="full"><b>Zone runtime:</b> ${runTxt}</div>`;
+ const det=`<div class="full">${detBig(cropTxt||na('Not recorded'))}</div><div class="full sub">${cohortTxt}</div><div>${stageTxt}</div><div>Bed ${esc(d.bed.bedId)} \u00b7 ${esc(d.bed.blockId||s.block||'')}</div><div class="full"><b>Zone valve runs:</b> ${runTxt} <span class="irr-cap">shared by every bed on this valve</span></div>${ownTxt?`<div class="full"><b>This bed's budget:</b> ${ownTxt}</div>`:''}`;
  const gallonsIn=st.completingId===s.id?'':`<label class="irr-in-l" style="margin-top:12px;">Gallons applied</label><input class="irr-in" type="number" inputmode="decimal" placeholder="Enter gallons" value="${esc(st.qty)}" oninput="st.qty=this.value">`;
  const lateCls=(q.dueStatus==='OVERDUE')?'late':(q.offSchedule?'amber':'ok');
  const lateIc=lateCls==='late'?'\u26a0\ufe0f':(lateCls==='amber'?'\u2139\ufe0f':'\u2705');
@@ -1032,6 +1034,7 @@ function irrInsp_(id){st.insp=st.insp||{};return st.insp[id]||(st.insp[id]={reac
 function irrWtrSet_(id,k,v,sub){const C=irrWtrChk_(id);if(sub)C.sib[sub]=!!v;else C[k]=!!v;render();}
 function irrInspSet_(id,k,v){irrInsp_(id)[k]=v;render();}
 function irrInspText_(id,k,v){irrInsp_(id)[k]=v;render();}   // on change (blur/enter), so the field is not redrawn mid-typing and Complete updates
+const wtrReached_=w=>!!w&&(w.cutoffReached===true||w.cutoffAlert==='DUE'||w.cutoffAlert==='OVERDUE');   /* Stage 3: UPCOMING is a warning, not a cutoff */
 function irrWtrSig_(d,err){if(!d)return String(err||'');const w=d.water||{};return [d.authorized,d.operatingMode,w.waterFlowStatus,w.cutoffAlert,w.physicalClosureConfirmedAt,w.bedValveClosedAt,w.overrunFlag,err||''].join('|');}
 function irrWtrClock_(iso){if(!iso)return '—';const ms=Date.parse(iso);return isNaN(ms)?'—':new Date(ms).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});}
 function irrWtrTimers_(w){const now=Date.now();const fl=!!(w&&w.waterFlowStatus==='FLOWING'&&w.waterFlowStartedAt);
@@ -1041,7 +1044,7 @@ function irrWtrTimers_(w){const now=Date.now();const fl=!!(w&&w.waterFlowStatus=
  return {flow:flow,cut:cut};}
 function irrWtrLabel_(d){const w=d.water||{};
  if(w.waterFlowStatus==='CLOSED'&&w.physicalClosureConfirmedAt)return 'Valve closed and confirmed';
- if(w.waterFlowStatus==='FLOWING')return (w.cutoffAlert&&w.cutoffAlert!=='NONE')?'Cutoff due \u00b7 awaiting physical closure':'Flowing';
+ if(w.waterFlowStatus==='FLOWING')return wtrReached_(w)?'Cutoff due \u00b7 awaiting physical closure':'Flowing';
  return 'Not started';}
 function irrWtrVerify_(w){return w.physicalClosureVerification==='INDEPENDENTLY_VERIFIED'?'verified by equipment':'recorded by you, not sensor-verified';}
 /* Plain statements shown at the top of the water panel: two separate clocks, and the countdown / cutoff are alerts only. */
@@ -1114,7 +1117,7 @@ function irrWtrStartHtml_(s,d,C,busy){
 }
 function irrWtrCloseHtml_(s,d,C,busy){
  const id=esc(s.id);
- const alert=(d.water&&d.water.cutoffAlert&&d.water.cutoffAlert!=='NONE')?`<div class="sub" style="margin-top:8px;">Close the valve now and confirm. Confirming only records that the water is off. If it was more than a minute late, you will be asked why on the finish screen.</div>`:'';
+ const alert=wtrReached_(d.water)?`<div class="sub" style="margin-top:8px;">Close the valve now and confirm. Confirming only records that the water is off. If it was more than a minute late, you will be asked why on the finish screen.</div>`:(d.water&&d.water.cutoffAlert==='UPCOMING')?`<div class="sub" style="margin-top:8px;">Water shuts off in about ${Math.max(1,Math.ceil((d.water.secondsToCutoff||0)/60))} min. Head to the valve so you can close it on time.</div>`:'';
  const ready=!!C.valve&&!!C.stopped&&!busy;
  return `<div class="rec-card" style="margin-top:8px;"><div class="rec-h">Close the valve</div>
   <div class="sub">Walk to the valve, close it, and check that the water has stopped.</div>
@@ -1238,9 +1241,9 @@ function irrWtrBannerHtml_(s){
  const w=d.water||{};
  if(w.waterFlowStatus!=='FLOWING')return '';
  const t=irrWtrTimers_(w),bed=esc(s.bedId||'');
- const reached=!!(w.cutoffAlert&&w.cutoffAlert!=='NONE');
- const bg=reached?'#b00020':'#0a6e3a';
- const title=reached?`CUTOFF REACHED \u00b7 close the ${bed} bed valve, then confirm`:`WATER RUNNING \u00b7 ${bed} bed valve`;
+ const reached=wtrReached_(w), upc=w.cutoffAlert==='UPCOMING';
+ const bg=reached?'#b00020':(upc?'#b26a00':'#0a6e3a');
+ const title=reached?`CUTOFF REACHED \u00b7 close the ${bed} bed valve, then confirm`:(upc?`Water cutoff in ${w.minutesRemaining||1} min \u2014 head to the ${bed} bed valve`:`WATER RUNNING \u00b7 ${bed} bed valve`);
  return `<div id="wbanner-${esc(s.id)}" style="background:${bg};color:#fff;border-radius:12px;padding:12px 14px;margin:8px 0;">
   <div style="font-size:13px;font-weight:800;letter-spacing:.04em;">${title}</div>
   <div style="font-size:30px;font-weight:800;line-height:1.1;margin-top:4px;"><span id="wflow-${esc(s.id)}">${esc(t.flow)}</span></div>
@@ -1281,7 +1284,7 @@ function irrWtrPanelHtml_(s){
    if(irrWtrNeedsReason_(s))html+=`<div class="sub" style="margin-top:4px;">The zone is released. You will be asked why on the finish screen.</div>`;} }
  if(closed)html+=irrEarlyNoticeHtml_(s,w);
  if(s.status==='paused'&&flowing)html+=`<div class="irr-al amber" style="margin-top:6px;"><span class="ic">⚠️</span><div>Water is still flowing during your break. Your break does not stop the water clock. If you must leave the bed, close the valve first.</div></div>`;
- if(flowing&&w.cutoffAlert&&w.cutoffAlert!=='NONE')html+=`<div class="banner" style="margin-top:8px;">Authorized irrigation time has ended. Return to the valve and physically close it, then confirm below. Keep this activity open until you finish. Pausing or resuming does not add water time.</div>`;
+ if(flowing&&wtrReached_(w))html+=`<div class="banner" style="margin-top:8px;">Authorized irrigation time has ended. Return to the valve and physically close it, then confirm below. Keep this activity open until you finish. Pausing or resuming does not add water time.</div>`;
  if(flowing)html+=irrWtrCloseHtml_(s,d,C,busy);
  else if(!closed)html+=irrWtrStartHtml_(s,d,C,busy);
  if(closed){html+=irrWtrInspHtml_(s,I,busy);}
