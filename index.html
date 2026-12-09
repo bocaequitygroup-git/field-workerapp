@@ -830,10 +830,10 @@ function irrPrepSet_(id,k,v){irrPrep_(id)[k]=!!v;delete st.cardErr[id];render();
 /* ACT_031 FROZEN AUTHORIZATION. The exact figures the manager's assignment froze onto this task: water budget, runtime, bed GPM, flow source,
    zone, valve, schedule rule and cutoff authorization. Same field names and words as the manager board's bed card and dispatch preview.
    Read straight from get-my-sessions (Irr_Authorization); nothing here is calculated, defaulted or refreshed when the task is opened. */
-const IRR_GPM_SRC_W_={MEASURED:'Measured (approved bed flow test)',ESTIMATED:'Estimated (zone flow shared across its beds)',ORIGINAL_RUN:'Rate of the original run',NONE:'No bed flow (runtime set by manager)'};
+const IRR_GPM_SRC_W_={MEASURED:'Measured (approved bed flow test)',ESTIMATED:'ESTIMATED \u2014 allocated share of zone flow',ORIGINAL_RUN:'Rate of the original run',NONE:'No bed flow (runtime set by manager)'};
 function irrFrozenHtml_(s){
  const a=s&&s.irrAuth; if(!isIrrigation_(s)||!a)return '';
- const na=t=>`<span style="opacity:.7;">${t}</span>`, num=v=>v==null||v===''?null:Number(v).toLocaleString('en-US');
+ const na=t=>`<span style="opacity:.7;">${t}</span>`, num=v=>v==null||v===''?null:Number(v).toLocaleString('en-US',{maximumFractionDigits:4});
  const kv=(k,v)=>`<div><div class="k">${k}</div><div class="v">${v}</div></div>`;
  const pr=a.profile||{}, vl=a.valves||{}, cut=a.cutoff||{};
  const src=String(a.gpmSource||'').toUpperCase(), srcTxt=IRR_GPM_SRC_W_[src]||(src?esc(src):'');
