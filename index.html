@@ -157,6 +157,13 @@ select{width:100%;padding:12px;border-radius:var(--radius);border:1.5px solid va
 .irr-est .c{font-size:12px;font-style:italic;opacity:.85;}
 .irr-est .btn{padding:6px 12px;font-size:13px;margin:0;width:auto;align-self:flex-start;}
 .irr-stats{display:grid;grid-template-columns:.8fr 1fr 1.35fr 1fr;margin:12px 0 8px;}
+.irr-auth{margin-top:8px;border:1.5px solid var(--info-bd);border-radius:12px;padding:10px 12px;background:var(--info-bg);}
+.irr-auth .h{font-weight:800;font-size:16px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.irr-auth .h small{font-weight:600;font-size:12px;opacity:.8;}
+.irr-auth .g{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;margin-top:8px;}
+.irr-auth .k{font-size:12px;color:var(--sub);}
+.irr-auth .v{font-size:15px;font-weight:800;overflow-wrap:anywhere;}
+.irr-auth .cut{margin-top:8px;font-size:14px;line-height:1.35;}
 .irr-stats>div{padding:0 8px;border-left:1.5px solid var(--border);min-width:0;}
 .irr-stats>div:first-child{padding-left:0;border-left:none;}
 .irr-stats .k{font-size:13px;color:var(--sub);}
@@ -390,7 +397,7 @@ function mapServerSession_(r){
  const reasons=splitList_(r['Pause_Reason(s)']);
  const ps=pauseState_(r['Pause_Time(s)'],r['Resume_Time(s)'],isPaused);
  return {
-  id:r.Session_ID, workerId:st.me.workerId, bedId:r.Bed_ID, block:bedBlock(r.Bed_ID), bedPrep:r.Bed_Prep||null,
+  id:r.Session_ID, workerId:st.me.workerId, bedId:r.Bed_ID, block:bedBlock(r.Bed_ID), bedPrep:r.Bed_Prep||null, irrAuth:r.Irr_Authorization||null,   // ACT_031: authorization FROZEN at assignment (server irrFrozenAuthorization_); shown as stored, never recalculated here
   activityId:r.Activity_ID||a.id||'', activityName:r.Activity_Name||'', qtyBased:!!a.qtyBased, unit:a.unit||'', isFertilizer:r.Is_Fertilizer===true, fert:fertFromRow_(r), grades:String(r.Harvest_Grades||'').split(',').map(x=>x.trim()).filter(Boolean),
   // An EXCEPTION row is still an open session, so it still renders as 'active'
   // rather than disappearing (only ACTIVE/PAUSED/ASSIGNED/EXCEPTION reach here at
@@ -820,12 +827,55 @@ function irrPrepSet_(id,k,v){irrPrep_(id)[k]=!!v;delete st.cardErr[id];render();
 /* ACT_031 zone card. Shown on the WAITING card and while the run is active or paused. One layout for every assignment, no operating mode.
    Everything shown is the server's (get-my-sessions -> Bed_Prep); a missing value shows a plain fallback. This is perimeter zone work: the valve box and the
    bed-end valves listed. Routine watering never asks for bed-walking or individual takeoff valves (those belong to planting and harvest tasks). */
+/* ACT_031 FROZEN AUTHORIZATION. The exact figures the manager's assignment froze onto this task: water budget, runtime, bed GPM, flow source,
+   zone, valve, schedule rule and cutoff authorization. Same field names and words as the manager board's bed card and dispatch preview.
+   Read straight from get-my-sessions (Irr_Authorization); nothing here is calculated, defaulted or refreshed when the task is opened. */
+const IRR_GPM_SRC_W_={MEASURED:'Measured (approved bed flow test)',ESTIMATED:'Estimated (zone flow shared across its beds)',ORIGINAL_RUN:'Rate of the original run',NONE:'No bed flow (runtime set by manager)'};
+function irrFrozenHtml_(s){
+ const a=s&&s.irrAuth; if(!isIrrigation_(s)||!a)return '';
+ const na=t=>`<span style="opacity:.7;">${t}</span>`, num=v=>v==null||v===''?null:Number(v).toLocaleString('en-US');
+ const kv=(k,v)=>`<div><div class="k">${k}</div><div class="v">${v}</div></div>`;
+ const pr=a.profile||{}, vl=a.valves||{}, cut=a.cutoff||{};
+ const src=String(a.gpmSource||'').toUpperCase(), srcTxt=IRR_GPM_SRC_W_[src]||(src?esc(src):'');
+ const valve=[vl.valveId,vl.valveBox].filter(Boolean).join(' \u00b7 ');
+ const grid=kv('Water budget',num(a.budgetGallons)!=null?esc(num(a.budgetGallons))+' gal':na('Not calculated'))
+  +kv('Runtime',num(a.authorizedMinutes)!=null?esc(num(a.authorizedMinutes))+' min':na('Not set'))
+  +kv('Bed GPM',num(a.bedGpm)!=null?esc(num(a.bedGpm)):na('None'))
+  +kv('Flow source',srcTxt?`<span style="${src==='ESTIMATED'?'color:var(--amber-tx)':''}">${srcTxt}</span>`:na('Not recorded'))
+  +kv('Zone',a.zoneId?esc(a.zoneId):na('Not recorded'))
+  +kv('Valve',valve?esc(valve):na('Not recorded'))
+  +kv('Schedule rule',pr.rule?esc(pr.rule):na('\u2014'))
+  +kv('Calculated for',pr.calcFor?esc(pr.calcFor):na('\u2014'));
+ const shared=cut.zoneRunMinutes!=null&&a.authorizedMinutes!=null&&Number(cut.zoneRunMinutes)!==Number(a.authorizedMinutes)?` The zone is reserved for ${esc(num(cut.zoneRunMinutes))} min because another bed on this valve needs longer; your bed's cutoff is still ${esc(num(a.authorizedMinutes))} min.`:'';
+ const cutAt=a.cutoffAt&&!isNaN(Date.parse(a.cutoffAt))?new Date(a.cutoffAt).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'}):'';
+ const cutTxt=cut.joinsRunningCutoff?'This bed joins a run that is already watering and keeps that run\u2019s cutoff.'
+  :`Cutoff authorized: ${num(a.authorizedMinutes)!=null?esc(num(a.authorizedMinutes))+' min':'not set'} from the moment you start the water${cutAt?` (<b>${esc(cutAt)}</b>)`:''}.`;
+ const alert=cut.alertOnly!==false?' <b>Alert only:</b> the timer does not shut the water off. You close the valve.':'';
+ const ack=a.flowEstimateAcknowledgedBy?`<div class="sub" style="margin-top:4px;">Estimated flow accepted by ${esc(a.flowEstimateAcknowledgedBy)} at assignment.</div>`:'';
+ const legacy=!a.frozen?`<div class="sub" style="margin-top:4px;">Assigned before full profiles were frozen: the runtime and water budget above are the stored assignment figures.</div>`:'';
+ const est=src==='ESTIMATED'?`<div class="irr-al amber" style="margin-top:8px;"><span class="ic">\u2757</span><div>The GPM is an <b>estimate</b>, not a measured bed flow. Follow the runtime; tell your manager if the bed looks under- or over-watered.</div></div>`:'';
+ return `<div class="irr-auth"><div class="h">\ud83d\udca7 Authorized irrigation <small>frozen at assignment${a.frozenAt&&!isNaN(Date.parse(a.frozenAt))?' \u00b7 '+esc(new Date(a.frozenAt).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})):''}</small></div>
+  <div class="g">${grid}</div>
+  <div class="cut">${cutTxt}${alert}${shared}</div>${est}${ack}${legacy}</div>`;
+}
+/* Frozen figures over the session-context requirement (the server already does this; this keeps an older server's context from showing a recalculated figure). */
+function irrFrozenReq_(q,a){
+ if(!a)return q; const o=Object.assign({},q);
+ if(a.budgetGallons!=null)o.targetGallons=a.budgetGallons;
+ o.runtime=Object.assign({},q.runtime||{},{minutes:a.authorizedMinutes,ownMinutes:a.ownMinutes!=null?a.ownMinutes:a.authorizedMinutes,budgetedGallons:a.budgetGallons});
+ if(a.gpmSource)o.estimated=String(a.gpmSource).toUpperCase()!=='MEASURED';
+ if(a.zoneId)o.zoneId=a.zoneId;
+ if(a.valves&&a.valves.targetPsi!=null)o.targetPsi=a.valves.targetPsi;
+ return o;
+}
 function irrBedPrepHtml_(s){
  const p=s&&s.bedPrep; if(!isIrrigation_(s)||!p||!(s.status==='assigned'||s.status==='active'||s.status==='paused'))return '';
- const sel=p.selectedBeds||[], sibs=p.siblingBeds||[], fl=String(p.flushBed||'').toUpperCase(), na=t=>`<span style="opacity:.7;">${t}</span>`;
+ // Valve instructions as FROZEN at assignment when the task has them; the live lists (p) remain what your BD-02 confirmation is checked against.
+ const fz=s.irrAuth&&s.irrAuth.valves&&s.irrAuth.valves.openBeds?s.irrAuth.valves:null, changed=!!(s.irrAuth&&s.irrAuth.layoutChangedSinceAssign);
+ const sel=(fz?fz.openBeds:p.selectedBeds)||[], sibs=(fz?fz.verifyClosedBeds:p.siblingBeds)||[], fl=String((fz&&fz.flushBed)||p.flushBed||'').toUpperCase(), na=t=>`<span style="opacity:.7;">${t}</span>`;
  const tag=b=>esc(b)+(fl&&String(b).toUpperCase()===fl?' <b>[FLUSH]</b>':'');
  const list=arr=>arr.length>8?`<details><summary>${arr.length} beds (tap to list)</summary>${arr.map(tag).join(', ')}</details>`:(arr.length?arr.map(tag).join(', '):'none');
- const zc=IRR_ZONE_COLORS_[p.zoneId]||['', '#6B6B5E'];
+ const zc=IRR_ZONE_COLORS_[(fz&&fz.zoneId)||p.zoneId]||['', '#6B6B5E'];
  const rt=p.authorizedMinutes!=null?`${esc(p.authorizedMinutes)} min`:na('Not set');
  const gal=p.plannedGallons!=null?`${esc(p.plannedGallons)} gal <span class="irr-cap">planned, not measured</span>`:na('Not calculated');
  const kv=(k,v)=>`<div><div class="k">${k}</div><div class="v">${v}</div></div>`;
@@ -845,7 +895,9 @@ function irrBedPrepHtml_(s){
   :(p.confirmed?`<div class="sub" style="margin-top:6px;">\u2705 Valve set-up confirmed${p.confirmedBy?' by '+esc(p.confirmedBy):''}.</div>`:'');
  return `<div class="rec-card" style="margin-top:8px;border-left:8px solid ${zc[1]};"><div class="rec-h"><span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:${zc[1]};margin-right:6px;vertical-align:-1px;"></span>${esc(p.zoneId||'Zone not set')}${zc[0]?' \u00b7 '+esc(zc[0]):''}</div>
   ${scopeBanner}
-  <div class="irr-stats">${kv('Valve box',p.valveBox?esc(p.valveBox):na('Not set'))}${kv('Zone span (shared infrastructure)',p.bedSpan?esc(p.bedSpan):na('Not set'))}${kv('Pressure',p.targetPsi!=null?esc(p.targetPsi)+' PSI':na('Not set'))}${kv('Planned run time (not bed-verified)',rt)}</div>
+  ${irrFrozenHtml_(s)}
+  ${changed?`<div class="irr-al amber" style="margin-top:8px;"><span class="ic">\u26a0\ufe0f</span><div><b>The zone's bed list changed after this was assigned.</b> Now open: ${esc((p.selectedBeds||[]).join(', ')||'none')}. Now verify closed: ${esc((p.siblingBeds||[]).join(', ')||'none')}. Your valve confirmation is checked against the current list. Ask your manager before starting.</div></div>`:''}
+  <div class="irr-stats">${kv('Valve box',(fz&&fz.valveBox||p.valveBox)?esc(fz&&fz.valveBox||p.valveBox):na('Not set'))}${kv('Zone span (shared infrastructure)',(fz&&fz.bedSpan||p.bedSpan)?esc(fz&&fz.bedSpan||p.bedSpan):na('Not set'))}${kv('Pressure',(fz&&fz.targetPsi!=null?fz.targetPsi:p.targetPsi)!=null?esc(fz&&fz.targetPsi!=null?fz.targetPsi:p.targetPsi)+' PSI':na('Not set'))}${kv('Planned run time (not bed-verified)',rt)}</div>
   <div class="irr-r" style="margin-top:6px;"><b>Water target (${p.wholeZone?'zone total':selTxt}):</b> ${gal}</div>
   ${start?`<div class="irr-r"><b>Scheduled start:</b> ${esc(start)}</div>`:''}
   <div class="irr-r" style="margin-top:6px;"><b>Open (${sel.length}):</b> ${p.wholeZone?'every production bed in the zone. ':'Walk to '+(sel.length>1?'these beds':'this bed')+' and open '+(sel.length>1?'their own valves':'its own valve')+'. '}${list(sel)}</div>
@@ -864,7 +916,7 @@ function irrigationPanelHtml_(s){
  const na=t=>`<span style="opacity:.7;">${t}</span>`;
  if(!e)return `<div class="irr-box">${head}<div class="sub"><span class="spin" style="display:inline-block;vertical-align:-3px;margin-right:6px;"></span>Loading irrigation details…</div></div>`;
  if(!e.data)return `<div class="irr-box">${head}<div class="sub">${esc(e.err||'Could not load the irrigation details.')}</div>${reload}</div>`;
- const d=e.data,c=d.cohort,q=d.requirement||{};
+ const d=e.data,c=d.cohort,q=irrFrozenReq_(d.requirement||{},d.authorization||s.irrAuth);   // water figures: frozen at assignment, never recalculated on open
  if(!c)return `<div class="irr-box">${head}<div class="sub">${esc(q.message||'No active cohort is assigned to this bed.')}</div>${reload}</div>`;
  const row=(k,v)=>`<div class="irr-r"><b>${k}:</b> ${v}</div>`;
  const cropTxt=esc(c.cropName||c.cropId||'')+(c.cropId&&c.cropName?' ('+esc(c.cropId)+')':'');
