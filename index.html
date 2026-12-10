@@ -438,6 +438,25 @@ function pauseReasonFinal_(){
 }
 function onPauseCustom(v){st.pauseCustom=v;const b=document.getElementById('pauseOk');if(b)b.disabled=!!st.busy||!pauseReasonFinal_();}
 
+/* NO-WATER-APPLIED (ACT_031): an authorized irrigation run whose water timer was never started. Finishing this is not the
+   same event as finishing a run that watered and was physically closed - see irrWaterNeverStarted_ / irrNoWaterReasonFinal_. */
+const NO_WATER_REASONS=['No water needed','Instruction changed','Valve unavailable','Operational problem','Others'];
+function irrNoWaterReasonFinal_(){
+ if(st.noWaterReason!=='Others')return st.noWaterReason;
+ const t=String(st.noWaterCustom||'').replace(/[,\r\n]+/g,'; ').replace(/\s+/g,' ').trim().slice(0,160);
+ return t?'Others: '+t:'';
+}
+function onNoWaterCustom(v){st.noWaterCustom=v;const b=document.getElementById('noWaterOk');if(b)b.disabled=!!st.busy||!irrNoWaterReasonFinal_();}
+/** True only for a frozen/authorized irrigation session whose water-flow timer was never tapped: Activity status can be
+ *  ACTIVE/PAUSED while Water status stays NOT_STARTED the whole time (the two clocks in the UI's own "Two separate
+ *  clocks" notice). Returns false once the worker has tapped Start water, even if the valve is later confirmed off. */
+function irrWaterNeverStarted_(s){
+ if(!irrWtrAuth_(s))return false;
+ const d=st.wtr[s.id]&&st.wtr[s.id].data;
+ if(!d||!d.water)return false;
+ return !d.water.waterFlowStatus||d.water.waterFlowStatus==='NOT_STARTED';
+}
+
 /* Login is kept per TAB (sessionStorage), not per browser (localStorage): a new tab or window now opens on the
    login screen, and two tabs can be signed in as different workers without overwriting each other. A refresh in the
    same tab keeps you signed in. The old localStorage copy is deleted so nobody is auto-logged-in from it. */
@@ -1048,7 +1067,7 @@ async function iztSubmit_(id){
  render();
 }
 function fertLine_(s){const f=s&&s.fert;if(!f)return '';const row=(k,v)=>v===''||v==null?'':`<div class="sub"><b>${k}:</b> ${esc(v)}</div>`;const org=f.organic==='ORGANIC'?'Organic':f.organic==='NON_ORGANIC'?'Non-organic':f.organic;return `<div style="margin-top:6px;padding:6px 8px;border:1px solid #bcd6bf;border-radius:8px;background:#EEF5EE;"><div class="sub" style="font-weight:700;">Fertilizer to apply</div>${row('Type',f.type)}${row('Brand',f.brand)}${row('Quantity',(f.qty!==''?f.qty:'')+(f.unit?' '+f.unit:''))}${row('Organic',org)}${row('Method',f.method)}${row('Notes',f.notes)}</div>`;}
-function openComplete(id){if(st.pending[id])return;st.completingId=id;st.qty=isIrrigation_(st.sessions.find(x=>x.id===id)||{})?st.qty:'';st.unit=(st.sessions.find(x=>x.id===id)||{}).unit||'';st.notes='';st.valveOk=false;st.overrunReason='';st.isFinal=false;st.grade='';st.coldChain='';st.bedScan=null;st.bedScanRaw='';st.intakeIn='';st.scanBusy=false;
+function openComplete(id){if(st.pending[id])return;st.completingId=id;st.qty=isIrrigation_(st.sessions.find(x=>x.id===id)||{})?st.qty:'';st.unit=(st.sessions.find(x=>x.id===id)||{}).unit||'';st.notes='';st.valveOk=false;st.overrunReason='';st.isFinal=false;st.grade='';st.coldChain='';st.bedScan=null;st.bedScanRaw='';st.intakeIn='';st.scanBusy=false;st.noWaterReason='';st.noWaterCustom='';
  const _cs=st.sessions.find(x=>x.id===id)||{};st.scoutNote=null;st.sc={domain:SCOUT_ACT_DOMAIN_UI_[_cs.activityName]||'PlantCondition',severity:'MEDIUM',symptom:'',requiresAction:false,noIssues:false};st.app={product:'',qty:''};render();irrLoadValveReq_(_cs);}
 /* ================= ACT_031 Irrigation: valve gate, cutoff clock, overrun reason, safety pills (step 3) =================
    Server fields from get-irrigation-session-context (optional; a missing field shows nothing and never blocks):
@@ -1472,6 +1491,28 @@ st.flash[id]='completed';   // card stays on screen for a moment showing \"Compl
  render();syncActiveSessions_();
  setTimeout(()=>{delete st.flash[id];if(st.screen==='home')render();},1600);
 }
+/** NO-WATER-APPLIED path (irrWaterNeverStarted_ above): closes the labor activity WITHOUT any valve-closure confirmation or
+ *  gallons entry, because none applies - no water ever flowed, so there is no physical closure to attest to and no flow to
+ *  measure. This calls stop-activity (the existing route that already skips the valve attestation for a worker Stop), not
+ *  end-activity, so the water-flow record is left exactly as NOT_STARTED rather than having a closure timestamp invented
+ *  for it. A reason is required and travels with the task so the manager can see irrigation did not happen and why. */
+async function confirmNoWaterComplete(id){
+ const s=st.sessions.find(x=>x.id===id);if(!s||st.pending[id])return;
+ const reason=irrNoWaterReasonFinal_();
+ if(!reason){st.cardErr[id]='Choose why no water was applied before finishing.';render();return;}
+ st.pending[id]='completing';delete st.cardErr[id];st.err=null;st.lastChange=Date.now();render();
+ let r=await api('stop-activity',{sessionId:id,reason:reason,noWaterApplied:true,note:irrNotesPayload_(s,st.notes)||undefined});
+ if(handleAuthError(r)){delete st.pending[id];return;}
+ if(isTransient_(r)||(!r.ok&&r.code==='SESSION_NOT_ACTIVE')){if(await sessionIsClosed_(id))r={ok:true};}
+ delete st.pending[id];
+ if(!r.ok){st.cardErr[id]=friendlyErr_(r,('Could not finish that task ('+(r.code||'error')+'). Tap the button to try again.'));render();return;}
+ delete st.holds[id];delete st.insp[id];delete st.wtr[id];delete st.wtrChk[id];
+ localUpdate(id,{status:'completed',endTime:Date.now()});
+ st.completingId=null;
+ st.flash[id]='completed';
+ render();syncActiveSessions_();
+ setTimeout(()=>{delete st.flash[id];if(st.screen==='home')render();},1600);
+}
 
 
 /* ---- Bed QR + lot sticker scan (Group B). The server (HarvestEngine.gs) re-checks both when the harvest is finished. ---- */
@@ -1843,7 +1884,21 @@ function renderHome(){
     ${justDone?`<div class="done-note">✓ Completed</div>${suppHtml_(s)}`:assigned?(starting?`
       <div class="progress"><span class="spin"></span>Starting…</div>`:`
       ${startScanHtml_(s)}`):completingNow?`
-      <div class="progress"><span class="spin"></span>Completing…</div>`:completing?`
+      <div class="progress"><span class="spin"></span>Completing…</div>`:(completing&&isIrrigation_(s)&&irrWaterNeverStarted_(s))?`
+      <div class="rec-card">
+        <div class="rec-h">\u26a0\ufe0f No water was applied for this run</div>
+        <div class="sub">Water status is <b>Not started</b> - the water timer was never tapped, so there is no valve to confirm closed and no runtime or gallons to record. Finishing here closes the labor task only; the water-flow record stays Not started and your manager is notified so irrigation can be reassigned if it still needs to happen.</div>
+        <label style="margin-top:8px;">Why wasn't water applied? (required)</label>
+        <div class="row" style="flex-wrap:wrap;gap:6px;">
+          ${NO_WATER_REASONS.map(r=>`<button class="btn secondary" style="flex:none;${st.noWaterReason===r?'font-weight:700;text-decoration:underline;':''}" onclick="st.noWaterReason='${r}';render()">${esc(r)}</button>`).join('')}
+        </div>
+        ${st.noWaterReason==='Others'?`<input class="full" type="text" maxlength="160" placeholder="Type the reason" value="${esc(st.noWaterCustom)}" oninput="onNoWaterCustom(this.value)" style="margin-top:8px;">`:''}
+        <label style="margin-top:10px;">Notes (optional)</label><input type="text" value="${esc(st.notes)}" oninput="st.notes=this.value">
+      </div>
+      <div class="row">
+        <button class="btn secondary" onclick="st.completingId=null;render()">Cancel</button>
+        <button id="noWaterOk" class="btn warn" ${st.busy||!irrNoWaterReasonFinal_()?'disabled':''} onclick="confirmNoWaterComplete('${s.id}')">Complete \u2013 No Water Applied</button>
+      </div>`:completing?`
       ${isIrrigation_(s)?'':`<div class="sub" style="font-weight:700;margin:2px 0 6px;">Mark ${esc(s.activityName)} on ${esc(s.bedId)} as complete?</div>`}
       ${isIrrigation_(s)?'<div class="rec-card"><div class="rec-h">\u270f\ufe0f Record this irrigation</div>':''}
       ${s.isFertilizer?(s.fert?'':`<div class="sub" style="margin:4px 0 6px;">The manager has not entered the fertilizer details for this task. You can still complete it; the manager will be notified.</div>`):(s.qtyBased?`<label>${isIrrigation_(s)?'Gallons applied (gal) · worker-entered, not measured':'Quantity ('+esc(s.unit)+')'}</label><input type="number" value="${esc(st.qty)}" oninput="st.qty=this.value">`:'')}
