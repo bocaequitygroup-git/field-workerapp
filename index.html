@@ -1264,6 +1264,10 @@ function irrWtrInspHtml_(s,I,busy){
  const id=esc(s.id);
  const sel=(k,opts,v)=>`<select onchange="irrInspSet_('${id}','${k}',this.value)">${opts.map(o=>`<option value="${o[0]}" ${v===o[0]?'selected':''}>${esc(o[1])}</option>`).join('')}</select>`;
  const txt=(k,v,ph)=>`<input type="text" maxlength="300" placeholder="${esc(ph)}" value="${esc(v||'')}" onchange="irrInspText_('${id}','${k}',this.value)">`;
+const miss=[]; if(!I.reach)miss.push('far-end answer'); if(!I.dist)miss.push('distribution'); if(I.leaks==='YES'&&!String(I.leaksTxt||'').trim())miss.push('leak details'); if(I.block==='YES'&&!String(I.blockTxt||'').trim())miss.push('blockage details');
+ const tabBtn=(on,label,val,dis)=>`<div class="tab ${on?'on':''}" style="${dis?'opacity:.5;cursor:default;':''}"${dis?'':` onclick="irrInspSet_('${id}','done',${val})"`}>${label}</div>`;
+ const saveHtml=`<div class="tabs" style="margin-top:10px;">${tabBtn(!I.done,'Not completed',false,false)}${tabBtn(!!I.done,'Completed',true,miss.length>0)}</div>`
+  +(I.done?'<div class="sub" style="margin-top:6px;">Post-irrigation check recorded for this run.</div>':(miss.length?'<div class="sub" style="margin-top:6px;">Still needed: '+miss.join(', ')+'.</div>':'<div class="sub" style="margin-top:6px;">Tap Completed to record this check.</div>'));
  return `<div class="rec-card" style="margin-top:8px;"><div class="rec-h">Post-irrigation check</div>
   ${I.done?'<div class="irr-al ok" style="margin-bottom:8px;"><span class="ic">\u2705</span><div><b>Post-irrigation check done.</b> Recorded with this run.</div></div>':''}
   <div class="sub">Check the tail end and the valve box. Walk a bed only if something looks wrong. Your answers are saved with this run. This is your report, not a sensor reading.</div>
@@ -1272,7 +1276,7 @@ function irrWtrInspHtml_(s,I,busy){
   <label style="margin-top:8px;">Leaks seen?</label>${sel('leaks',[['NO','No'],['YES','Yes']],I.leaks)}${I.leaks==='YES'?txt('leaksTxt',I.leaksTxt,'Where and how much'):''}
   <label style="margin-top:8px;">Blockages or clogged emitters?</label>${sel('block',[['NO','No'],['YES','Yes']],I.block)}${I.block==='YES'?txt('blockTxt',I.blockTxt,'Where'):''}
   <label style="margin-top:8px;">Other deficiencies for manager follow-up</label><input type="text" maxlength="500" value="${esc(I.notes||'')}" onchange="irrInspText_('${id}','notes',this.value)">
-  <div class="chk"><input type="checkbox" id="wIns-${id}" ${I.done?'checked':''} onchange="irrInspSet_('${id}','done',this.checked)"><label for="wIns-${id}" style="margin:0;color:var(--text);font-size:15px;">I completed this post-irrigation check</label></div>
+  ${saveHtml}
  </div>`;
 }
 /** True when the valve was closed more than 60 s past the cutoff by the worker (not equipment-verified): a written reason is then required to finish. */
