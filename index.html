@@ -1266,11 +1266,10 @@ function irrWtrInspHtml_(s,I,busy){
  const sel=(k,opts,v)=>`<select onchange="irrInspSet_('${id}','${k}',this.value)">${opts.map(o=>`<option value="${o[0]}" ${v===o[0]?'selected':''}>${esc(o[1])}</option>`).join('')}</select>`;
  const txt=(k,v,ph)=>`<input type="text" maxlength="300" placeholder="${esc(ph)}" value="${esc(v||'')}" onchange="irrInspText_('${id}','${k}',this.value)">`;
 const miss=[]; if(!I.reach)miss.push('far-end answer'); if(!I.dist)miss.push('distribution'); if(I.leaks==='YES'&&!String(I.leaksTxt||'').trim())miss.push('leak details'); if(I.block==='YES'&&!String(I.blockTxt||'').trim())miss.push('blockage details');
- const tabBtn=(on,label,val,dis)=>`<div class="tab ${on?'on':''}" style="${dis?'opacity:.5;cursor:default;':''}"${dis?'':` onclick="irrInspSet_('${id}','done',${val})"`}>${label}</div>`;
- const saveHtml=`<div class="tabs" style="margin-top:10px;">${tabBtn(!I.done,'Not completed',false,false)}${tabBtn(!!I.done,'Completed',true,miss.length>0)}</div>`
-  +(I.done?'<div class="sub" style="margin-top:6px;">Post-irrigation check recorded for this run.</div>':(miss.length?'<div class="sub" style="margin-top:6px;">Still needed: '+miss.join(', ')+'.</div>':'<div class="sub" style="margin-top:6px;">Tap Completed to record this check.</div>'));
+ const saveHtml=I.done
+  ?`<div class="irr-al ok" style="margin-top:8px;"><span class="ic">\u2705</span><div><b>Post-irrigation check recorded.</b> Saved with this run.</div></div><button type="button" class="btn secondary" style="margin-top:8px;" onclick="irrInspSet_('${id}','done',false)">Edit answers</button>`
+  :`<div class="irr-al amber" style="margin-top:8px;"><span class="ic">\u26a0\ufe0f</span><div><b>Not recorded yet.</b> ${miss.length?'Still needed: '+miss.join(', ')+'.':'All answers are filled in.'}</div></div><button type="button" class="btn secondary" style="margin-top:8px;" ${miss.length?'disabled':''} onclick="irrInspSet_('${id}','done',true)">Record check</button>`;
  return `<div class="rec-card" style="margin-top:8px;"><div class="rec-h">Post-irrigation check</div>
-  ${I.done?'<div class="irr-al ok" style="margin-bottom:8px;"><span class="ic">\u2705</span><div><b>Post-irrigation check done.</b> Recorded with this run.</div></div>':''}
   <div class="sub">Check the tail end and the valve box. Walk a bed only if something looks wrong. Your answers are saved with this run. This is your report, not a sensor reading.</div>
   <label style="margin-top:8px;">Did water reach the far end of the bed?</label>${sel('reach',[['','Choose'],['YES','Yes'],['NO','No'],['NOT_CHECKED','Not checked']],I.reach)}
   <label style="margin-top:8px;">Distribution along the bed</label>${sel('dist',[['','Choose'],['UNIFORM','Uniform'],['UNEVEN','Uneven'],['POOR','Poor']],I.dist)}
