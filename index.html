@@ -466,7 +466,7 @@ async function syncActiveSessionsCore_(force){
  if(handleAuthError(r))return;
  const rc=await api('get-my-completed',{});
  if(handleAuthError(rc))return;
- if(rc&&rc.ok&&Array.isArray(rc.data)){st.serverDone=rc.data.filter(x=>!/reassigned/i.test(String(x.outcomeFlags||x.Outcome_Flags||''))).map(mapServerDone_).filter(x=>x.id&&!isNaN(x.endTime));st.doneErr=null;}
+ if(rc&&rc.ok&&Array.isArray(rc.data)){st.waterReq={};rc.data.forEach(x=>{if(x&&x.id&&x.waterRequest)st.waterReq[x.id]=x.waterRequest;});st.serverDone=rc.data.filter(x=>!/reassigned/i.test(String(x.outcomeFlags||x.Outcome_Flags||''))).map(mapServerDone_).filter(x=>x.id&&!isNaN(x.endTime));st.doneErr=null;}
  else{ st.doneErr=(rc&&(rc.code||rc.error))||'NO_REPLY'; }   // keep the last good copy, but TELL the worker (Log tab shows a red notice)
  // A slow answer that left BEFORE the worker tapped Start/Complete describes the old state. Applying it put the card back to
  // 'Start' / 'Complete' after the tap had worked, which is why the worker had to tap again. Only the newest, post-tap answer counts.
@@ -1243,22 +1243,35 @@ function irrEarlyNoticeHtml_(s,w){
 }
 function irrEarlySet_(id,v){st.early=st.early||{};st.early[id]=v;}
 
-/** Additional-water request, shown on a completed irrigation task. Sends a request only; the manager decides the gallons. */
+/** Additional-water request, shown on a completed irrigation task. The worker confirms the post-irrigation inspection and explains why;
+ *  the manager decides the gallons and creates a new run (or declines with a reason). The server's latest decision (st.waterReq, from
+ *  get-my-completed) is shown after a reload, so the worker always sees whether the request is waiting, approved or declined. */
+const SUPP_MIN_REASON_=10;
+function suppStatusHtml_(w){
+ const when=t=>t?new Date(t).toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'';
+ if(w.status==='PENDING')return `<div class="irr-al amber" style="margin-top:8px;"><span class="ic">⏳</span><div><b>More water requested${w.requestedAt?' '+esc(when(w.requestedAt)):''}.</b> Waiting for your manager to decide. Nothing starts until they approve it. You do not need to send it again.</div></div>`;
+ if(w.status==='APPROVED')return `<div class="irr-al ok" style="margin-top:8px;"><span class="ic">✅</span><div><b>Approved${w.approvedGallons!==''&&w.approvedGallons!=null?': '+esc(w.approvedGallons)+' more gallons':''}.</b> ${w.newSessionId?'A new irrigation task ('+esc(w.newSessionId)+') is in your task list.':'A new irrigation task was created.'} Start it there like any irrigation run.${w.note?'<br>Manager note: '+esc(w.note):''}</div></div>`;
+ if(w.status==='DECLINED')return `<div class="irr-al amber" style="margin-top:8px;"><span class="ic">❌</span><div><b>Not approved${w.decidedAt?' '+esc(when(w.decidedAt)):''}.</b> Manager: ${esc(w.note||'no reason given')}</div></div>`;
+ return `<div class="sub" style="margin-top:8px;">Your request for more water was handled by your manager.</div>`;
+}
 function suppHtml_(s){
  if(!isIrrigation_(s)||s.status!=='completed')return '';
- const q=(st.supp&&st.supp[s.id])||{}, id=esc(s.id);
+ const q=(st.supp&&st.supp[s.id])||{}, id=esc(s.id), w=(st.waterReq&&st.waterReq[s.id])||null;
  const msg=q.msg?`<div class="sub" style="margin-top:6px;">${esc(q.msg)}</div>`:'';
- if(q.done)return `<div class="irr-al ok" style="margin-top:8px;"><span class="ic">\u2705</span><div>SENT to your manager at ${esc(q.sentAt||'')}. They decide the gallons and create a new run. Nothing starts until they do. You do not need to send it again.</div></div>`;
- if(!q.open)return `<div style="margin-top:8px;"><button class="btn secondary" style="width:auto;padding:6px 14px;" onclick="suppOpen_('${id}')">+ Request more water</button>${msg}</div>`;
- return `<div class="rec-card" style="margin-top:8px;"><div class="rec-h">Request more water</div>
-  <div class="sub">Water is closed on this task. Your manager decides how many more gallons, and creates a new run. Nothing starts now.</div>
-  <label style="margin-top:8px;">Why does the bed need more water? (required)</label><input type="text" maxlength="200" value="${esc(q.reason||'')}" oninput="suppSet_('${id}','reason',this.value)">
+ if(q.done&&!(w&&w.status!=='PENDING'))return `<div class="irr-al ok" style="margin-top:8px;"><span class="ic">✅</span><div>SENT to your manager at ${esc(q.sentAt||'')}. They decide the gallons and create a new run. Nothing starts until they do. You do not need to send it again.</div></div>`;
+ if(w&&(w.status==='PENDING'||w.status==='APPROVED'))return suppStatusHtml_(w);
+ const prior=w?suppStatusHtml_(w):'';
+ if(!q.open)return `${prior}<div style="margin-top:8px;"><button class="btn secondary" style="width:auto;padding:6px 14px;" onclick="suppOpen_('${id}')">+ Request more water${w&&w.status==='DECLINED'?' again':''}</button>${msg}</div>`;
+ return `${prior}<div class="rec-card" style="margin-top:8px;"><div class="rec-h">Request more water</div>
+  <div class="sub">Water is closed on this task. Check the bed first. Your manager decides how many more gallons and creates a new run. Nothing starts now.</div>
+  <div class="chk"><input type="checkbox" id="suppInsp-${id}" ${q.inspected?'checked':''} onchange="suppSet_('${id}','inspected',this.checked);render();"><label for="suppInsp-${id}" style="margin:0;color:var(--text);font-size:15px;">I inspected the bed after the water was off, and the bed or crop still needs more water (required)</label></div>
+  <label style="margin-top:8px;">Why does the bed need more water? What did you see? (required)</label><input type="text" maxlength="200" placeholder="e.g. soil dry 3 inches down at the far end, plants wilting" value="${esc(q.reason||'')}" oninput="suppSet_('${id}','reason',this.value)">
   <label style="margin-top:8px;">Observations about the bed or soil (optional)</label><input type="text" maxlength="300" value="${esc(q.obs||'')}" oninput="suppSet_('${id}','obs',this.value)">
   ${msg}
-  <button class="btn conf" style="margin-top:10px;" ${q.busy?'disabled':''} onclick="suppSubmit_('${id}')">${q.busy?'Sending\u2026':'Send request to manager'}</button>
+  <button class="btn conf" style="margin-top:10px;" ${q.busy||!q.inspected?'disabled':''} onclick="suppSubmit_('${id}')">${q.busy?'Sending…':'Send request to manager'}</button>
   <button class="btn secondary" style="margin-top:6px;" onclick="suppClose_('${id}')">Cancel</button></div>`;
 }
-function suppOpen_(id){st.supp=st.supp||{};st.supp[id]={open:true,reason:'',obs:'',busy:false,msg:'',done:false};render();}
+function suppOpen_(id){st.supp=st.supp||{};st.supp[id]={open:true,inspected:false,reason:'',obs:'',busy:false,msg:'',done:false};render();}
 function suppClose_(id){if(st.supp&&st.supp[id])st.supp[id].open=false;render();}
 function suppSet_(id,k,v){st.supp=st.supp||{};st.supp[id]=st.supp[id]||{};st.supp[id][k]=v;}
 /** Plain-language result for a request that was NOT sent. The manager has received nothing in these cases. */
@@ -1273,13 +1286,16 @@ async function suppSubmit_(id){
  st.supp=st.supp||{};const q=st.supp[id]||(st.supp[id]={});
  if(q.busy) return;
  const reason=String(q.reason||'').trim();
+ if(q.inspected!==true){q.msg='NOT SENT. Inspect the bed and tick the confirmation first.';render();return;}
  if(!reason){q.msg='NOT SENT. Say why the bed needs more water first.';render();return;}
+ if(reason.length<SUPP_MIN_REASON_){q.msg='NOT SENT. Explain in a few more words what you saw on the bed.';render();return;}
  q.busy=true;q.msg='Sending…';render();
- const r=await api('request-additional-water',{sessionId:id,reason:reason,observations:String(q.obs||'').trim()});
+ const r=await api('request-additional-water',{sessionId:id,inspectionConfirmed:true,reason:reason,observations:String(q.obs||'').trim()});
  q.busy=false;
  if(handleAuthError(r))return;
  if(r&&r.ok){
   q.open=false;q.done=true;q.sentAt=new Date().toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});q.msg='';
+  st.waterReq=st.waterReq||{};st.waterReq[id]={status:'PENDING',requestedAt:new Date().toISOString()};
  }else{
   q.msg=suppErrText_(r);
  }
