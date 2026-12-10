@@ -512,6 +512,9 @@ async function syncActiveSessionsCore_(force){
  if(force||before!==sessSig_()||st.err)render();
 }
 if(st.me){syncActiveSessions_();loadBeds_();}
+/* Manager orders (Cancel / Pause / Resume / Stop) must reach the phone without a tap: reconcile with the server every 30 s while an irrigation task is on the list. */
+setInterval(()=>{if(st.me&&!document.hidden&&st.screen==='home'&&st.sessions.some(x=>isIrrigation_(x)&&x.status!=='completed'))syncActiveSessions_();},30000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&st.me)syncActiveSessions_();});
 
 function go(screen){st.screen=screen;st.err=null;render();}
 
@@ -1087,15 +1090,19 @@ function irrWtrSet_(id,k,v,sub){const C=irrWtrChk_(id);if(sub)C.sib[sub]=!!v;els
 function irrInspSet_(id,k,v){irrInsp_(id)[k]=v;render();}
 function irrInspText_(id,k,v){irrInsp_(id)[k]=v;render();}   // on change (blur/enter), so the field is not redrawn mid-typing and Complete updates
 const wtrReached_=w=>!!w&&(w.cutoffReached===true||w.cutoffAlert==='DUE'||w.cutoffAlert==='OVERDUE');   /* Stage 3: UPCOMING is a warning, not a cutoff */
-function irrWtrSig_(d,err){if(!d)return String(err||'');const w=d.water||{};return [d.authorized,d.operatingMode,w.waterFlowStatus,w.cutoffAlert,w.physicalClosureConfirmedAt,w.bedValveClosedAt,w.overrunFlag,err||''].join('|');}
+function irrWtrSig_(d,err){if(!d)return String(err||'');const w=d.water||{};return [d.authorized,d.operatingMode,w.waterFlowStatus,w.cutoffAlert,w.physicalClosureConfirmedAt,w.bedValveClosedAt,w.overrunFlag,w.authorizedCutoffAt,w.pausedTotalMs,(d.directive&&d.directive.state)||'',(d.directive&&d.directive.at)||'',err||''].join('|');}
 function irrWtrClock_(iso){if(!iso)return '—';const ms=Date.parse(iso);return isNaN(ms)?'—':new Date(ms).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});}
-function irrWtrTimers_(w){const now=Date.now();const fl=!!(w&&w.waterFlowStatus==='FLOWING'&&w.waterFlowStartedAt);
+function irrWtrTimers_(w){const now=Date.now();
+ const live=!!(w&&(w.waterFlowStatus==='FLOWING'||w.waterFlowStatus==='PAUSED')&&w.waterFlowStartedAt);
  let flow='—',cut='—';
- if(fl){flow=fmt(now-Date.parse(w.waterFlowStartedAt));
-   if(w.authorizedCutoffAt){const rem=Date.parse(w.authorizedCutoffAt)-now;cut=rem>=0?'Cutoff in '+fmt(rem):'Cutoff passed '+fmt(-rem)+' ago';}}
+ if(live){const net=Number(w.pausedTotalMs)||0,t0=Date.parse(w.waterFlowStartedAt);   // water time = time since the water started, minus every confirmed pause
+  if(w.waterFlowStatus==='PAUSED'){const pa=Date.parse(w.pausedAt);flow=fmt(Math.max(0,(isNaN(pa)?now:pa)-t0-net));cut='Paused \u00b7 cutoff moves later when the water resumes';}
+  else{flow=fmt(Math.max(0,now-t0-net));
+   if(w.authorizedCutoffAt){const rem=Date.parse(w.authorizedCutoffAt)-now;cut=rem>=0?'Cutoff in '+fmt(rem):'Cutoff passed '+fmt(-rem)+' ago';}}}
  return {flow:flow,cut:cut};}
 function irrWtrLabel_(d){const w=d.water||{};
- if(w.waterFlowStatus==='CLOSED'&&w.physicalClosureConfirmedAt)return 'Valve closed and confirmed';
+ if(w.waterFlowStatus==='PAUSED')return 'Paused by manager \u00b7 valve closed';
+ if(w.waterFlowStatus==='CLOSED'&&w.physicalClosureConfirmedAt)return (w.interrupted?'Stopped by manager \u00b7 ':'')+'Valve closed and confirmed';
  if(w.waterFlowStatus==='FLOWING')return wtrReached_(w)?'Cutoff due \u00b7 awaiting physical closure':'Flowing';
  return 'Not started';}
 function irrWtrVerify_(w){return w.physicalClosureVerification==='INDEPENDENTLY_VERIFIED'?'verified by equipment':'recorded by you, not sensor-verified';}
@@ -1103,16 +1110,16 @@ function irrWtrVerify_(w){return w.physicalClosureVerification==='INDEPENDENTLY_
 function irrWtrClocksNote_(){
  const who=(st.me&&st.me.name)?shortName(st.me.name):'You';
  return `<div class="irr-al amber" style="margin-top:6px;"><span class="ic">\u26a0\ufe0f</span><div><b>The countdown and the cutoff alert are alerts only.</b> They do not shut the water off. ${esc(who)}, you are responsible for walking to the valve and closing it yourself at cutoff.</div></div>
- <div class="irr-al info" style="margin-top:6px;"><span class="ic">\u2139\ufe0f</span><div><b>Two separate clocks.</b> Work timer: Start, Pause, Resume, Complete. Water timer: starts when you tap Start water and ends when you confirm the valve off. Pausing your work never pauses the water.</div></div>`;
+ <div class="irr-al info" style="margin-top:6px;"><span class="ic">\u2139\ufe0f</span><div><b>Two separate clocks.</b> Work timer: Start, Pause, Resume, Complete. Water timer: starts when you tap Start water and ends when you confirm the valve off. Pausing your work never pauses the water. Only a manager can pause, resume or stop the water, and the water timer changes only when you confirm at the valve.</div></div>`;
 }
 /** Display ticker, called once a second. Updates text only; asks the server for fresh state at the cutoff and about every minute while flowing. */
 function irrWtrTick_(s){const W=st.wtr&&st.wtr[s.id];if(!W||!W.data||!irrWtrAuth_(s))return;const w=W.data.water||{};
  const t=irrWtrTimers_(w);
  const a=document.getElementById('wflow-'+s.id);if(a)a.textContent=t.flow;
  const b=document.getElementById('wcut-'+s.id);if(b)b.textContent=t.cut;
- if(w.waterFlowStatus!=='FLOWING')return;
- if(w.authorizedCutoffAt&&Date.parse(w.authorizedCutoffAt)<=Date.now()&&W.cutRefreshedFor!==w.authorizedCutoffAt){W.cutRefreshedFor=w.authorizedCutoffAt;irrWtrRefresh_(s.id,true);}
- else if(Date.now()-W.at>60000)irrWtrRefresh_(s.id,false);}
+ if(w.waterFlowStatus!=='FLOWING'&&w.waterFlowStatus!=='PAUSED')return;
+ if(w.waterFlowStatus==='FLOWING'&&w.authorizedCutoffAt&&Date.parse(w.authorizedCutoffAt)<=Date.now()&&W.cutRefreshedFor!==w.authorizedCutoffAt){W.cutRefreshedFor=w.authorizedCutoffAt;irrWtrRefresh_(s.id,true);}
+ else if(Date.now()-W.at>15000)irrWtrRefresh_(s.id,false);}   // 15 s (server freshness floor 20 s): a manager's pause / resume / stop order must reach the phone quickly
 /** Reads the server's water state for one session. Freshness-checked unless forced. Re-renders only when something visible changed. */
 async function irrWtrRefresh_(id,force){
  const s=st.sessions.find(x=>x.id===id);
@@ -1127,6 +1134,7 @@ async function irrWtrRefresh_(id,force){
  const before=irrWtrSig_(W.data,W.err);
  if(r&&r.ok&&r.data){W.data=r.data;W.err=null;}else{W.err=friendlyErr_(r,'Could not load the water status.');}
  W.at=Date.now();
+ { const dv=irrDirOf_(W.data),key=dv?dv.state+'|'+dv.at:''; if(key&&key!==W.dirKey){W.dirKey=key;irrDirAlert_();} else if(!key)W.dirKey=''; }   // new manager order -> chime + vibrate once
  if(st.screen==='home'&&!st.completingId&&!st.pausingId&&(force||irrWtrSig_(W.data,W.err)!==before))render();
 }
 /** Start Activity is separate. This is the valve-opening action only: start-water-flow (mode-independent; the BD-02 set-up was attested before Start Activity). */
@@ -1155,6 +1163,58 @@ async function irrWtrCloseWater_(id){
  delete st.pending[id];
  if(!r.ok){st.cardErr[id]=friendlyErr_(r,'Could not confirm the valve ('+(r.code||'error')+').');render();return;}
  C.valve=false;C.stopped=false;
+ await irrWtrRefresh_(id,true);
+}
+/* ---- Manager water orders (pause / resume / stop). The manager's tap is only an ORDER: nothing has closed or opened in the field until the worker
+   operates the valve and confirms here. Every fact comes from the server (get-irrigation-water-state -> directive). ---- */
+function irrDirOf_(d){return(d&&d.directive&&d.directive.open)?d.directive:null;}
+function irrDirAlert_(){
+ try{if(navigator.vibrate)navigator.vibrate([500,200,500,200,800]);}catch(e){}
+ try{const A=window.AudioContext||window.webkitAudioContext;if(!A)return;const c=new A(),t0=c.currentTime;
+  [0,.35,.7].forEach(o=>{const os=c.createOscillator(),g=c.createGain();os.type='square';os.frequency.value=880;g.gain.value=.15;os.connect(g);g.connect(c.destination);os.start(t0+o);os.stop(t0+o+.25);});
+  setTimeout(()=>{try{c.close();}catch(e){}},1500);}catch(e){}   /* browsers may mute sound until the first tap; the red banner and vibration still show */
+}
+function irrDirBannerHtml_(s,d){
+ const v=irrDirOf_(d),id=esc(s.id);
+ if(v){const by=esc(v.byName||v.by||'Manager');
+  return `<div id="wdir-${id}" role="alert" style="background:${v.urgent?'#b00020':'#0a5fb0'};color:#fff;border-radius:12px;padding:14px;margin:8px 0;border:3px solid ${v.urgent?'#ffb3b3':'#b3d4ff'};">
+  <div style="font-size:13px;font-weight:800;letter-spacing:.05em;">${v.urgent?'\u{1F6A8} URGENT \u00b7 ':''}MANAGER ORDER \u00b7 ${by}</div>
+  <div style="font-size:19px;font-weight:800;line-height:1.25;margin-top:6px;">${esc(v.message)}</div>
+  <div style="font-size:14px;margin-top:8px;">${v.state==='RESUME_AUTHORIZED'?'The water is still off until you open the valve and confirm below.':'The water is still running until you close the valve and confirm below.'}</div></div>`;}
+ const w=(d&&d.water)||{};
+ if(w.waterFlowStatus==='PAUSED')return `<div id="wdir-${id}" style="background:#8a5a00;color:#fff;border-radius:12px;padding:12px 14px;margin:8px 0;">
+  <div style="font-size:13px;font-weight:800;letter-spacing:.05em;">WATER PAUSED \u00b7 valve closed</div>
+  <div style="font-size:30px;font-weight:800;line-height:1.1;margin-top:4px;"><span id="wflow-${id}">${esc(irrWtrTimers_(w).flow)}</span></div>
+  <div style="font-size:14px;margin-top:4px;">Water timer is stopped. Do not open the valve until a manager authorizes the resume.</div></div>`;
+ return '';
+}
+/** Pause / resume confirmation card. Stop uses the existing "Close the valve" card (irrWtrCloseHtml_). */
+function irrDirActionsHtml_(s,d,C,busy){
+ const v=irrDirOf_(d),id=esc(s.id),w=d.water||{};
+ if(v&&v.state==='PAUSE_REQUESTED'){const ok=!!C.dirOk&&!busy;
+  return `<div class="rec-card" style="margin-top:8px;border:2px solid #b00020;"><div class="rec-h">Pause the water</div>
+  <div class="sub">Close the valve at ${esc(v.valve)}. The water timer pauses only when you confirm.</div>
+  <div class="chk"><input type="checkbox" id="wDir-${id}" ${C.dirOk?'checked':''} onchange="irrWtrSet_('${id}','dirOk',this.checked)"><label for="wDir-${id}" style="margin:0;color:var(--text);font-size:15px;">I have physically closed the valve and the water has stopped</label></div>
+  <button class="btn conf" style="margin-top:10px;" ${ok?'':'disabled'} onclick="irrWtrDirConfirm_('${id}','pause')">${busy?'Confirming\u2026':'Confirm Valve Closed for Pause'}</button></div>`;}
+ if(v&&v.state==='RESUME_AUTHORIZED'){const ok=!!C.dirOk&&!busy;
+  return `<div class="rec-card" style="margin-top:8px;border:2px solid #0a5fb0;"><div class="rec-h">Resume the water</div>
+  <div class="sub">Open the valve at ${esc(v.valve)}. The water timer restarts, and the cutoff moves later by the time the water was paused, only when you confirm.</div>
+  <div class="chk"><input type="checkbox" id="wDir-${id}" ${C.dirOk?'checked':''} onchange="irrWtrSet_('${id}','dirOk',this.checked)"><label for="wDir-${id}" style="margin:0;color:var(--text);font-size:15px;">I have opened the valve and the water is flowing</label></div>
+  <button class="btn conf" style="margin-top:10px;" ${ok?'':'disabled'} onclick="irrWtrDirConfirm_('${id}','resume')">${busy?'Confirming\u2026':'Confirm Valve Opened'}</button></div>`;}
+ if(w.waterFlowStatus==='PAUSED'&&!v)return `<div class="irr-al amber" style="margin-top:8px;"><span class="ic">\u23f8\ufe0f</span><div>Water is paused and the valve is closed. Wait for a manager to authorize the resume. You will get an alert here.</div></div>`;
+ return '';
+}
+async function irrWtrDirConfirm_(id,kind){
+ const s=st.sessions.find(x=>x.id===id),W=st.wtr[id];
+ if(!s||!W||!W.data||st.pending[id])return;
+ const C=irrWtrChk_(id),act=kind==='pause'?'confirm-water-pause':'confirm-water-resume';
+ st.pending[id]=kind==='pause'?'waterPausing':'waterResuming';delete st.cardErr[id];st.err=null;render();
+ let r=await api(act,{sessionId:id});   // the server stamps the time; the worker app never sends a time or an evidence source
+ if(handleAuthError(r)){delete st.pending[id];return;}
+ if(isTransient_(r)){const cs=await api('get-irrigation-water-state',{sessionId:id});const ws=cs&&cs.ok&&cs.data&&cs.data.water&&cs.data.water.waterFlowStatus;if(ws===(kind==='pause'?'PAUSED':'FLOWING'))r={ok:true};}
+ delete st.pending[id];
+ if(!r.ok){st.cardErr[id]=friendlyErr_(r,'Could not confirm the valve ('+(r.code||'error')+').');render();return;}
+ C.dirOk=false;C.valve=false;C.stopped=false;
  await irrWtrRefresh_(id,true);
 }
 function irrWtrStartHtml_(s,d,C,busy){
@@ -1307,12 +1367,12 @@ function irrWtrBannerHtml_(s){
  const W=st.wtr[s.id],d=W&&W.data;
  if(!d||d.authorized!=='FROZEN')return '';
  const w=d.water||{};
- if(w.waterFlowStatus!=='FLOWING')return '';
+ if(w.waterFlowStatus!=='FLOWING')return irrDirBannerHtml_(s,d);
  const t=irrWtrTimers_(w),bed=esc(s.bedId||'');
  const reached=wtrReached_(w), upc=w.cutoffAlert==='UPCOMING';
  const bg=reached?'#b00020':(upc?'#b26a00':'#0a6e3a');
  const title=reached?`CUTOFF REACHED \u00b7 close the ${bed} bed valve, then confirm`:(upc?`Water cutoff in ${w.minutesRemaining||1} min \u2014 head to the ${bed} bed valve`:`WATER RUNNING \u00b7 ${bed} bed valve`);
- return `<div id="wbanner-${esc(s.id)}" style="background:${bg};color:#fff;border-radius:12px;padding:12px 14px;margin:8px 0;">
+ return irrDirBannerHtml_(s,d)+`<div id="wbanner-${esc(s.id)}" style="background:${bg};color:#fff;border-radius:12px;padding:12px 14px;margin:8px 0;">
   <div style="font-size:13px;font-weight:800;letter-spacing:.04em;">${title}</div>
   <div style="font-size:30px;font-weight:800;line-height:1.1;margin-top:4px;"><span id="wflow-${esc(s.id)}">${esc(t.flow)}</span></div>
   <div style="font-size:14px;margin-top:4px;">Water timer \u00b7 runs through breaks</div>
@@ -1329,7 +1389,7 @@ function irrWtrPanelHtml_(s){
  const d=W.data;
  if(d.authorized!=='FROZEN')return `<div class="irr-box">${head}<div class="sub">This run has no frozen authorization (legacy), so there is no water timer. Ask your manager to assign it again.</div></div>`;
  const w=d.water||{},C=irrWtrChk_(s.id),I=irrInsp_(s.id);
- const flowing=w.waterFlowStatus==='FLOWING';
+ const flowing=w.waterFlowStatus==='FLOWING',pausedW=w.waterFlowStatus==='PAUSED',dir=irrDirOf_(d);
  const closed=w.waterFlowStatus==='CLOSED'&&!!w.physicalClosureConfirmedAt;
  const t=irrWtrTimers_(w);
  const reqQ=(st.irrCtx[s.id]&&st.irrCtx[s.id].data&&st.irrCtx[s.id].data.requirement)||{};
@@ -1342,8 +1402,9 @@ function irrWtrPanelHtml_(s){
  html+=`<div class="irr-r"><b>Planned gallons:</b> ${gal} <span class="irr-cap">not measured</span></div>`;
  html+=`<div class="irr-r"><b>Water status:</b> ${esc(irrWtrLabel_(d))}</div>`;
  html+=`<div class="irr-r"><b>Activity status:</b> ${s.status==='paused'?'Paused (labor clock stopped; water clock not affected)':'Active'}</div>`;
- if(flowing){
+ if(flowing||pausedW){
   html+=`<div class="irr-r"><b>Water started:</b> ${esc(irrWtrClock_(w.waterFlowStartedAt))}</div>`;
+  if(Number(w.pausedTotalMs)>0)html+=`<div class="irr-r"><b>Paused so far:</b> ${esc(Math.round(Number(w.pausedTotalMs)/6000)/10)} min <span class="irr-cap">cutoff moved to ${esc(irrWtrClock_(w.authorizedCutoffAt))}</span></div>`;
  }
  if(closed){
   html+=`<div class="irr-r"><b>Physical closure:</b> ${esc(irrWtrClock_(w.physicalClosureConfirmedAt))} (${esc(irrWtrVerify_(w))})</div>`;
@@ -1353,8 +1414,9 @@ function irrWtrPanelHtml_(s){
  if(closed)html+=irrEarlyNoticeHtml_(s,w);
  if(s.status==='paused'&&flowing)html+=`<div class="irr-al amber" style="margin-top:6px;"><span class="ic">⚠️</span><div>Water is still flowing during your break. Your break does not stop the water clock. If you must leave the bed, close the valve first.</div></div>`;
  if(flowing&&wtrReached_(w))html+=`<div class="banner" style="margin-top:8px;">Authorized irrigation time has ended. Return to the valve and physically close it, then confirm below. Keep this activity open until you finish. Pausing or resuming does not add water time.</div>`;
- if(flowing)html+=irrWtrCloseHtml_(s,d,C,busy);
- else if(!closed)html+=irrWtrStartHtml_(s,d,C,busy);
+ html+=irrDirActionsHtml_(s,d,C,busy);
+ if(flowing||(pausedW&&dir&&dir.state==='STOP_REQUESTED'))html+=irrWtrCloseHtml_(s,d,C,busy);   // the worker may always close the valve; a STOP order on paused water is confirmed here too
+ else if(!closed&&!pausedW)html+=irrWtrStartHtml_(s,d,C,busy);   // paused water is never restarted by Start water: only a manager's resume authorization + Confirm Valve Opened
  if(closed){html+=irrWtrInspHtml_(s,I,busy);}
  html+=reload+'</div>';
  return html;}
