@@ -860,7 +860,7 @@ function irrFrozenHtml_(s){
  const pr=a.profile||{}, vl=a.valves||{}, cut=a.cutoff||{};
  const src=String(a.gpmSource||'').toUpperCase(), srcTxt=IRR_GPM_SRC_W_[src]||(src?esc(src):'');
  const valve=[vl.valveId,vl.valveBox].filter(Boolean).join(' \u00b7 ');
- const grid=kv('Water budget',num(a.budgetGallons)!=null?esc(num(a.budgetGallons))+' gal':na('Not calculated'))
+ const grid=kv(src==='ESTIMATED'?'Water budget · ESTIMATED':'Water budget',num(a.budgetGallons)!=null?esc(num(a.budgetGallons))+' gal':na('Not calculated'))
   +kv('Runtime',num(a.authorizedMinutes)!=null?esc(num(a.authorizedMinutes))+' min':na('Not set'))
   +kv('Bed GPM',num(a.bedGpm)!=null?esc(num(a.bedGpm)):na('None'))
   +kv('Flow source',srcTxt?`<span style="${src==='ESTIMATED'?'color:var(--amber-tx)':''}">${srcTxt}</span>`:na('Not recorded'))
@@ -876,7 +876,7 @@ function irrFrozenHtml_(s){
  const ack=a.flowEstimateAcknowledgedBy?`<div class="sub" style="margin-top:4px;">Estimated flow accepted by ${esc(a.flowEstimateAcknowledgedBy)} at assignment.</div>`:'';
  const legacy=!a.frozen?`<div class="sub" style="margin-top:4px;">Assigned before full profiles were frozen: the runtime and water budget above are the stored assignment figures.</div>`:'';
  const est=src==='ESTIMATED'?`<div class="irr-al amber" style="margin-top:8px;"><span class="ic">\u2757</span><div>The GPM is an <b>estimate</b>, not a measured bed flow. Follow the runtime; tell your manager if the bed looks under- or over-watered.</div></div>`:'';
- return `<div class="irr-auth"><div class="h">\ud83d\udca7 Authorized irrigation <small>frozen at assignment${a.frozenAt&&!isNaN(Date.parse(a.frozenAt))?' \u00b7 '+esc(new Date(a.frozenAt).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})):''}</small></div>
+ return `<div class="irr-auth"><div class="h">\ud83d\udca7 Authorized irrigation${src==='ESTIMATED'?' <span class="irr-pill">ESTIMATED</span>':''} <small>frozen at assignment${a.frozenAt&&!isNaN(Date.parse(a.frozenAt))?' \u00b7 '+esc(new Date(a.frozenAt).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})):''}</small></div>
   <div class="g">${grid}</div>
   <div class="cut">${cutTxt}${alert}${shared}</div>${est}${ack}${legacy}</div>`;
 }
@@ -952,7 +952,7 @@ function irrigationPanelHtml_(s){
   return `<div class="irr-box">${head}${base}<div class="sub" style="margin-top:4px;">${esc(q.message||'')}${q.nextDate?' Next scheduled: '+esc(irrFmtDate_(q.nextDate))+'.':''}</div>${mismatch}${reload}</div>`;
  }
  const when=irrFmtDate_(q.scheduledDate);
- const dueTxt=q.offSchedule?'Not due today (assigned by your manager) · ref. '+when:q.dueStatus==='OVERDUE'?'Overdue · was due '+when:q.due?'Due · '+when:'Scheduled · '+when;
+ const dueTxt=q.offSchedule?'Crop schedule: not due today · Manager assignment: authorized for this date · ref. '+when:q.dueStatus==='OVERDUE'?'Overdue · was due '+when:q.due?'Due · '+when:'Scheduled · '+when;
  const seq=q.of?` <span style="opacity:.7;">(#${q.sequence} of ${q.of})</span>`:'';
  const est=q.estimated?'<span class="irr-pill">Estimated</span>':'';
  const notes=[];
@@ -966,7 +966,7 @@ function irrigationPanelHtml_(s){
  const ownTxt=ownParts.join(' \u00b7 ');
  const shiftTxt=q.shiftWindow?esc(String(q.shiftWindow).replace(/^(\S+)\s*\((.+)\)\s*$/,'$1 \u00b7 $2')):na('Not defined');
  const detBig=v=>`<span class="big">${v}</span>`;
- const det=`<div class="full">${detBig(cropTxt||na('Not recorded'))}</div><div class="full sub">${cohortTxt}</div><div>${stageTxt}</div><div>Bed ${esc(d.bed.bedId)} \u00b7 ${esc(d.bed.blockId||s.block||'')}</div><div class="full"><b>Zone valve runs:</b> ${runTxt} <span class="irr-cap">shared by every bed on this valve</span></div>${ownTxt?`<div class="full"><b>This bed's budget:</b> ${ownTxt}</div>`:''}`;
+ const det=`<div class="full">${detBig(cropTxt||na('Not recorded'))}</div><div class="full sub">${cohortTxt}</div><div>${stageTxt}</div><div>Bed ${esc(d.bed.bedId)} \u00b7 ${esc(d.bed.blockId||s.block||'')}</div><div class="full"><b>Zone supply runs:</b> ${runTxt} <span class="irr-cap">for this run. Only the bed valves you open receive water.</span></div>${ownTxt?`<div class="full"><b>This bed's budget:</b> ${ownTxt}</div>`:''}`;
  const gallonsIn=st.completingId===s.id?'':`<label class="irr-in-l" style="margin-top:12px;">Gallons applied</label><input class="irr-in" type="number" inputmode="decimal" placeholder="Enter gallons" value="${esc(st.qty)}" oninput="st.qty=this.value">`;
  const lateCls=(q.dueStatus==='OVERDUE')?'late':(q.offSchedule?'amber':'ok');
  const lateIc=lateCls==='late'?'\u26a0\ufe0f':(lateCls==='amber'?'\u2139\ufe0f':'\u2705');
@@ -1117,8 +1117,9 @@ function irrWtrTimers_(w){const now=Date.now();
  if(live){const net=Number(w.pausedTotalMs)||0,t0=Date.parse(w.waterFlowStartedAt);   // water time = time since the water started, minus every confirmed pause
   if(w.waterFlowStatus==='PAUSED'){const pa=Date.parse(w.pausedAt);flow=fmt(Math.max(0,(isNaN(pa)?now:pa)-t0-net));cut='Paused \u00b7 cutoff moves later when the water resumes';}
   else{flow=fmt(Math.max(0,now-t0-net));
-   if(w.authorizedCutoffAt){const rem=Date.parse(w.authorizedCutoffAt)-now;cut=rem>=0?'Cutoff in '+fmt(rem):'Cutoff passed '+fmt(-rem)+' ago';}}}
+   if(w.authorizedCutoffAt){const rem=Date.parse(w.authorizedCutoffAt)-now;cut=wtrReached_(w)?'Cutoff reached · server status as of '+wtrAsOf_(w):(rem>=0?'Cutoff in '+fmt(rem):'Cutoff time passed · waiting for server status');}}}
  return {flow:flow,cut:cut};}
+function wtrAsOf_(w){return w&&w.clientFetchedAt?new Date(w.clientFetchedAt).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'}):'—';}
 function irrWtrLabel_(d){const w=d.water||{};
  if(w.waterFlowStatus==='PAUSED')return 'Paused by manager \u00b7 valve closed';
  if(w.waterFlowStatus==='CLOSED'&&w.physicalClosureConfirmedAt)return (w.interrupted?'Stopped by manager \u00b7 ':'')+'Valve closed and confirmed';
@@ -1151,7 +1152,7 @@ async function irrWtrRefresh_(id,force){
  W.busy=false;
  if(handleAuthError(r))return;
  const before=irrWtrSig_(W.data,W.err);
- if(r&&r.ok&&r.data){W.data=r.data;W.err=null;}else{W.err=friendlyErr_(r,'Could not load the water status.');}
+ if(r&&r.ok&&r.data){W.data=r.data;W.err=null;if(W.data.water)W.data.water.clientFetchedAt=Date.now();}else{W.err=friendlyErr_(r,'Could not load the water status.');}
  W.at=Date.now();
  { const dv=irrDirOf_(W.data),key=dv?dv.state+'|'+dv.at:''; if(key&&key!==W.dirKey){W.dirKey=key;irrDirAlert_();} else if(!key)W.dirKey=''; }   // new manager order -> chime + vibrate once
  if(st.screen==='home'&&!st.completingId&&!st.pausingId&&(force||irrWtrSig_(W.data,W.err)!==before))render();
@@ -1432,7 +1433,7 @@ function irrWtrPanelHtml_(s){
    if(irrWtrNeedsReason_(s))html+=`<div class="sub" style="margin-top:4px;">The zone is released. You will be asked why on the finish screen.</div>`;} }
  if(closed)html+=irrEarlyNoticeHtml_(s,w);
  if(s.status==='paused'&&flowing)html+=`<div class="irr-al amber" style="margin-top:6px;"><span class="ic">⚠️</span><div>Water is still flowing during your break. Your break does not stop the water clock. If you must leave the bed, close the valve first.</div></div>`;
- if(flowing&&wtrReached_(w))html+=`<div class="banner" style="margin-top:8px;">Authorized irrigation time has ended. Return to the valve and physically close it, then confirm below. Keep this activity open until you finish. Pausing or resuming does not add water time.</div>`;
+ if(flowing&&wtrReached_(w))html+=`<div class="banner" style="margin-top:8px;">Authorized irrigation time has ended. Return to the valve and physically close it, then confirm below. Keep this activity open until you finish. Pausing or resuming does not add water time. Server status as of ${wtrAsOf_(w)}.</div>`;
  html+=irrDirActionsHtml_(s,d,C,busy);
  if(flowing||(pausedW&&dir&&dir.state==='STOP_REQUESTED'))html+=irrWtrCloseHtml_(s,d,C,busy);   // the worker may always close the valve; a STOP order on paused water is confirmed here too
  else if(!closed&&!pausedW)html+=irrWtrStartHtml_(s,d,C,busy);   // paused water is never restarted by Start water: only a manager's resume authorization + Confirm Valve Opened
